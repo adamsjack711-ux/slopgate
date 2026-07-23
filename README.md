@@ -84,8 +84,29 @@ rejected so a typo is caught. See `config.example.json`.
 | `minWeeklyDownloads` | `100` | flag packages below this weekly-download count (0 disables) |
 | `policy` | `balanced` | `strict` \| `balanced` \| `permissive` (how `review` maps to an action) |
 | `pkgxrayBin` | `pkgxray` | path/name of the pkgxray executable |
+| `skipPkgxray` | `false` | run existence + freshness only; skip the pkgxray subprocess (and its preflight) |
 
-`PHANTOMPKG_DISABLE=1` bypasses phantompkg entirely (operator kill switch).
+`skipPkgxray: true` turns phantompkg into a pure existence/freshness pre-check —
+use it when a separate pkgxray gate (e.g. the `pkgxray-guard` hook) already runs,
+so npm installs aren't guarded twice.
+
+Environment:
+- `PHANTOMPKG_DISABLE=1` — bypass phantompkg entirely (operator kill switch)
+- `PHANTOMPKG_LOG` — evidence log sink: `stderr`, or a file path (default: off).
+  Hooks are quiet by default; the agent sees only the decision reason.
+
+## Agents
+
+One binary, one `OnBeforeExecution` handler, five agents — each with its own hook
+command name. All verified against a hallucinated install:
+
+| Agent | Hook command | Deny surfaces as |
+|---|---|---|
+| Claude Code | `claude-pre-tool-use` | `permissionDecision: deny` (stdout JSON) |
+| OpenAI Codex | `codex-pre-tool-use` | `permissionDecision: deny` (ask→deny fail-closed) |
+| Cursor | `cursor-before-shell` | `permission: deny` (stdout JSON) |
+| Factory Droid | `droid-pre-tool-use` | exit 2 + stderr reason |
+| Windsurf Cascade | `cascade-pre-run-command` | exit 2 + stderr reason |
 
 ## Scope
 

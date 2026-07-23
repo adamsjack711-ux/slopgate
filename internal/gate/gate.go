@@ -55,6 +55,9 @@ type Gate struct {
 	Guard        pkgxray.Guard
 	AgeDays      int
 	MinDownloads int
+	// SkipPkgxray runs only existence + freshness and never invokes the pkgxray
+	// guard subprocess (for when a separate pkgxray gate already runs).
+	SkipPkgxray bool
 	// Now is injected for deterministic tests; defaults to time.Now.
 	Now func() time.Time
 }
@@ -89,7 +92,20 @@ func (g Gate) Evaluate(ctx context.Context, spec parse.Spec) Evaluation {
 		ev.Freshness = &f
 	}
 
-	// 3. pkgxray guard.
+	// 3. pkgxray guard — unless configured to defer supply-chain analysis to a
+	// separate pkgxray gate. In skip mode the verdict rests on existence +
+	// freshness alone: nonexistent already returned above, so this is
+	// freshness-eligible => review, otherwise allow.
+	if g.SkipPkgxray {
+		if ev.Freshness != nil && ev.Freshness.Eligible {
+			ev.Status, ev.DecidedBy = StatusReview, "freshness"
+			ev.Reasons = append(ev.Reasons, ev.Freshness.Reasons...)
+		} else {
+			ev.Status, ev.DecidedBy = StatusAllow, "freshness"
+		}
+		return ev
+	}
+
 	res := g.Guard.Check(ctx, spec.Ref)
 	ev.Pkgxray = &res
 

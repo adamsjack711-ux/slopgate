@@ -189,6 +189,47 @@ func TestWorstStatusAndAction(t *testing.T) {
 	}
 }
 
+func TestSkipPkgxrayMode(t *testing.T) {
+	// A guard whose runner would blow up if called — it must never be invoked.
+	panicRunner := &fakeRunner{stdout: blockJSON, exitCode: 2}
+
+	// Established, safe-looking package: existence ok, not fresh, pkgxray skipped -> allow.
+	established := &fakeClient{meta: registry.Meta{
+		Exists: true, CreatedAt: time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC),
+		WeeklyDownloads: 1_000_000, DownloadsKnown: true,
+	}}
+	g := newGate(established, panicRunner)
+	g.SkipPkgxray = true
+	ev := g.Evaluate(context.Background(), spec("express", false))
+	if ev.Status != StatusAllow {
+		t.Fatalf("skip mode established pkg = %s, want allow", ev.Status)
+	}
+	if ev.Pkgxray != nil {
+		t.Fatal("pkgxray must not run in skip mode")
+	}
+	if panicRunner.calls != 0 {
+		t.Fatal("guard runner must never be called in skip mode")
+	}
+
+	// Fresh + low-download: existence ok, freshness eligible -> review even with pkgxray skipped.
+	fresh := &fakeClient{meta: registry.Meta{Exists: true, CreatedAt: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)}}
+	g2 := newGate(fresh, panicRunner)
+	g2.SkipPkgxray = true
+	ev2 := g2.Evaluate(context.Background(), spec("fresh-thing", false))
+	if ev2.Status != StatusReview || ev2.DecidedBy != "freshness" {
+		t.Fatalf("skip mode fresh pkg = %s via %s, want review via freshness", ev2.Status, ev2.DecidedBy)
+	}
+
+	// Nonexistent still short-circuits to deny in skip mode.
+	ghost := &fakeClient{meta: registry.Meta{Exists: false}}
+	g3 := newGate(ghost, panicRunner)
+	g3.SkipPkgxray = true
+	ev3 := g3.Evaluate(context.Background(), spec("ghost", false))
+	if ev3.Status != StatusNonExistent {
+		t.Fatalf("skip mode nonexistent = %s, want nonexistent", ev3.Status)
+	}
+}
+
 func spec(name string, runner bool) parse.Spec {
 	return parse.Spec{Name: name, Ref: "npm:" + name, Raw: name, Runner: runner}
 }

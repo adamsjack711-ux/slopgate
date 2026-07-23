@@ -52,6 +52,13 @@ type Config struct {
 
 	// PkgxrayBin is the pkgxray executable name or path (default "pkgxray").
 	PkgxrayBin string `json:"pkgxrayBin"`
+
+	// SkipPkgxray, when true, makes phantompkg run ONLY its own existence +
+	// freshness checks and skip the `pkgxray guard` subprocess entirely (and the
+	// pkgxray preflight with it). Use this when a separate pkgxray gate — e.g.
+	// the pkgxray-guard hook — already runs, so npm installs aren't guarded
+	// twice. Default false (phantompkg runs the full gate, including pkgxray).
+	SkipPkgxray bool `json:"skipPkgxray"`
 }
 
 // Default returns a Config populated entirely from the built-in defaults.

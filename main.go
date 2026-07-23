@@ -28,6 +28,11 @@
 //
 //	PHANTOMPKG_CONFIG   path to the JSON config (else ~/.config/phantompkg/config.json)
 //	PHANTOMPKG_DISABLE  set to "1" to bypass all checks (operator kill switch)
+//	PHANTOMPKG_LOG      evidence log sink: "stderr" or a file path (default: off)
+//
+// The config's skipPkgxray flag runs existence/freshness only (no pkgxray
+// subprocess, no pkgxray preflight) — for when a separate pkgxray gate already
+// runs, so npm installs aren't guarded twice.
 package main
 
 import (
@@ -51,6 +56,7 @@ import (
 type appConfig struct {
 	config.Config
 	disabled bool
+	logDest  string // PHANTOMPKG_LOG: "" = off, "stderr"/"-" = stderr, else a file path
 }
 
 func main() {
@@ -78,8 +84,9 @@ func main() {
 		}
 		// Preflight, scoped to the moment we actually need pkgxray: fail LOUDLY
 		// and closed with install instructions rather than let a missing
-		// dependency surface as a cryptic subprocess error mid-install.
-		if !pkgxray.Available(app.PkgxrayBin) {
+		// dependency surface as a cryptic subprocess error mid-install. Skipped
+		// when SkipPkgxray is set (existence/freshness-only mode needs no pkgxray).
+		if !app.SkipPkgxray && !pkgxray.Available(app.PkgxrayBin) {
 			return hookshot.DenyExecution(missingPkgxrayMessage(app.PkgxrayBin))
 		}
 		return decideHook(app, specs)
@@ -95,7 +102,10 @@ func decideHook(app appConfig, specs []parse.Spec) hookshot.ExecutionDecision {
 	evals := evaluate(app, specs)
 	action := gate.WorstAction(app.Policy, evals)
 
-	writeEvidence(os.Stderr, buildReport("", evals, app.Policy))
+	// Hooks are quiet by default: the agent sees only the decision reason.
+	// Evidence is logged only when PHANTOMPKG_LOG is set — never to the raw
+	// stderr that Droid/Cascade surface to the agent on a deny.
+	logEvidence(app.logDest, buildReport("", evals, app.Policy))
 
 	switch action {
 	case gate.ActionDeny:
@@ -103,8 +113,17 @@ func decideHook(app appConfig, specs []parse.Spec) hookshot.ExecutionDecision {
 	case gate.ActionAsk:
 		return hookshot.AskExecution(renderReason(evals))
 	default:
-		return hookshot.AllowExecutionWithReason("phantompkg: no supply-chain concern in " + joinRefs(specs))
+		return hookshot.AllowExecutionWithReason(allowReason(app, specs))
 	}
+}
+
+// allowReason describes what phantompkg actually checked, so the reason doesn't
+// claim a supply-chain verdict it never produced in existence/freshness-only mode.
+func allowReason(app appConfig, specs []parse.Spec) string {
+	if app.SkipPkgxray {
+		return "phantompkg: " + joinRefs(specs) + " exists and isn't suspiciously new (pkgxray gate deferred)"
+	}
+	return "phantompkg: no supply-chain concern in " + joinRefs(specs)
 }
 
 // evaluate runs the gate over every spec (sequentially in v1 — see STATUS.md
@@ -115,6 +134,7 @@ func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
 		Guard:        pkgxray.Guard{Bin: app.PkgxrayBin, Timeout: 60 * time.Second},
 		AgeDays:      app.FreshnessAgeDays,
 		MinDownloads: app.MinWeeklyDownloads,
+		SkipPkgxray:  app.SkipPkgxray,
 	}
 	ctx := context.Background()
 	evals := make([]gate.Evaluation, 0, len(specs))
@@ -127,6 +147,10 @@ func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
 // --- out-of-band subcommands -------------------------------------------------
 
 func runPreflight(app appConfig) int {
+	if app.SkipPkgxray {
+		fmt.Println("phantompkg preflight OK: skipPkgxray=true — existence/freshness-only mode, pkgxray not required")
+		return 0
+	}
 	if pkgxray.Available(app.PkgxrayBin) {
 		fmt.Printf("phantompkg preflight OK: %q is on PATH\n", app.PkgxrayBin)
 		return 0
@@ -143,7 +167,7 @@ func runCheck(app appConfig, args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: phantompkg check <shell-command | package-name…>")
 		return 2
 	}
-	if !pkgxray.Available(app.PkgxrayBin) {
+	if !app.SkipPkgxray && !pkgxray.Available(app.PkgxrayBin) {
 		fmt.Fprintln(os.Stderr, missingPkgxrayMessage(app.PkgxrayBin))
 		return 2
 	}
@@ -167,7 +191,7 @@ func runCheck(app appConfig, args []string) int {
 
 	evals := evaluate(app, specs)
 	report := buildReport(command, evals, app.Policy)
-	writeEvidence(os.Stdout, report)
+	writeEvidence(os.Stdout, report, true)
 	return gate.ExitCode(report.Status)
 }
 
@@ -192,10 +216,31 @@ func buildReport(command string, evals []gate.Evaluation, policy config.Policy) 
 	}
 }
 
-func writeEvidence(w *os.File, report Report) {
+func writeEvidence(w *os.File, report Report, indent bool) {
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	if indent {
+		enc.SetIndent("", "  ")
+	}
 	_ = enc.Encode(report)
+}
+
+// logEvidence writes the evidence report to the configured destination:
+// "stderr"/"-" for stderr (indented), any other value for a file path the
+// report is appended to as one compact JSON object per line. Empty = no-op.
+func logEvidence(dest string, report Report) {
+	switch dest {
+	case "":
+		return
+	case "stderr", "-":
+		writeEvidence(os.Stderr, report, true)
+	default:
+		f, err := os.OpenFile(dest, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		writeEvidence(f, report, false)
+	}
 }
 
 // renderReason is the human-readable message carried back to the agent on a
@@ -256,5 +301,9 @@ func loadConfig() appConfig {
 		fmt.Fprintf(os.Stderr, "phantompkg: ignoring invalid config %q: %v\n", path, err)
 		cfg = config.Default()
 	}
-	return appConfig{Config: cfg, disabled: os.Getenv("PHANTOMPKG_DISABLE") == "1"}
+	return appConfig{
+		Config:   cfg,
+		disabled: os.Getenv("PHANTOMPKG_DISABLE") == "1",
+		logDest:  os.Getenv("PHANTOMPKG_LOG"),
+	}
 }

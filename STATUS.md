@@ -19,12 +19,25 @@ Session deliverable snapshot. **Done vs stubbed**, honestly.
 
 Tests: `go test ./...` — all packages green; `go vet ./...` clean.
 
-## Free but not the session target (already working)
+## All five agents verified
 
-- **Codex / Cursor / Droid / Cascade** — the same `OnBeforeExecution` handler
-  serves them; only their hook command names differ (`codex-pre-tool-use`, …).
-  Claude Code is the one exercised end-to-end this session; the others are wired
-  but untested here.
+The same `OnBeforeExecution` handler serves every agent; each has its own hook
+command name. All verified against a hallucinated install (deny) and a safe one
+(allow): **Claude Code** (`claude-pre-tool-use`), **Codex** (`codex-pre-tool-use`,
+ask→deny fail-closed), **Cursor** (`cursor-before-shell`), **Droid**
+(`droid-pre-tool-use`, exit 2 + stderr), **Cascade** (`cascade-pre-run-command`,
+exit 2 + stderr).
+
+## Later additions (post initial commit)
+
+- **`skipPkgxray` config flag** — existence/freshness-only mode (skips the pkgxray
+  subprocess *and* its preflight). For running alongside a separate pkgxray gate
+  without double-guarding installs. Tested.
+- **`PHANTOMPKG_LOG`** — opt-in evidence log (`stderr` or a file path). Hooks are
+  quiet by default so the JSON evidence never collides with the stderr reason
+  Droid/Cascade surface to the agent on a deny.
+- **Live wiring** — installed at `~/.local/bin/phantompkg` and added to
+  `~/.claude/settings.json` as a 2nd `PreToolUse` Bash hook alongside `pkgxray-guard`.
 
 ## Stubbed / deliberately deferred (clean seams left)
 
