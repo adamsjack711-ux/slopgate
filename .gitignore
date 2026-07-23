@@ -1,0 +1,6 @@
+# Built binary
+/phantompkg
+
+# Go
+*.test
+*.out

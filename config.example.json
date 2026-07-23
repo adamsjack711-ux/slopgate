@@ -1,0 +1,6 @@
+{
+  "freshnessAgeDays": 30,
+  "minWeeklyDownloads": 100,
+  "policy": "balanced",
+  "pkgxrayBin": "pkgxray"
+}

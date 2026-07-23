@@ -1,0 +1,57 @@
+# STATUS — phantompkg
+
+Session deliverable snapshot. **Done vs stubbed**, honestly.
+
+## Done (working + tested)
+
+| Piece | Where | Notes |
+|---|---|---|
+| Project skeleton | `go.mod`, `internal/`, `main.go` | Module `github.com/adamsjack711-ux/phantompkg`, go 1.21. Imports hookshot via a local `replace` (fork is untagged + carries fork-only Codex support). `go build ./...` green. |
+| **Registry existence + freshness checker** (phantompkg's own layer) | `internal/registry/` | Real npm client (packument 404 = existence; `time.created` = age; downloads point API). Freshness = new **AND** low-download, both required. `Client` interface → tested with `httptest` (no network). Freshness thresholds tested incl. the 0-disables case. |
+| **pkgxray subprocess wrapper** | `internal/pkgxray/` | Shells `pkgxray guard <ref> --format json`; parses the **real** contract (top-level `decision`, `report.findings[]`, exit-code fallback). `Runner` seam → pure-Go fake in tests (no pkgxray, no shell script). **Also verified against the real local pkgxray** (`express` → safe). |
+| npm command parser (npm/npx only) | `internal/parse/` | `npm install\|i\|add`, `npm exec`, `npx` incl. `-p/--package`; scoped names, `@version`, multi-package, quoting, `&&/\|\|/;/\|` segments; skips paths/URLs/workspace specs. Tested. |
+| The combiner | `internal/gate/` | Existence → freshness → pkgxray, cheapest-first + short-circuit (pkgxray does **not** run for a non-existent name — verified). Worst-wins fold into `allow/review/block`; `nonexistent` is its own outcome. Policy matrix + `npx` review→ask hardening tested. |
+| Config (JSON file) | `internal/config/` | `freshnessAgeDays`, `minWeeklyDownloads`, `policy` (strict/balanced/permissive), `pkgxrayBin`. Overlays on defaults; unknown keys rejected; malformed → loud warn + safe defaults (never fail-open). Tested. |
+| **hookshot PreToolUse wiring — Claude Code** | `main.go`, `configs/claude-settings.json` | `hookshot.OnBeforeExecution`. Verified end-to-end with real Claude PreToolUse JSON on stdin: safe install → `allow`; hallucinated install → `deny` with cited reason; non-install → silent allow. |
+| Preflight | `main.go` | `pkgxray` missing → **deny + loud install message** (fail-closed), scoped to when an install is actually seen. Verified. |
+| JSON evidence output + exit codes | `main.go` (`check`) | Full evidence report; exit 0/2/3 matching pkgxray. In hook mode the evidence is written to stderr (stdout is the hook protocol channel). |
+| Docs | `README.md`, `config.example.json`, `STATUS.md` | |
+
+Tests: `go test ./...` — all packages green; `go vet ./...` clean.
+
+## Free but not the session target (already working)
+
+- **Codex / Cursor / Droid / Cascade** — the same `OnBeforeExecution` handler
+  serves them; only their hook command names differ (`codex-pre-tool-use`, …).
+  Claude Code is the one exercised end-to-end this session; the others are wired
+  but untested here.
+
+## Stubbed / deliberately deferred (clean seams left)
+
+- **Concurrency** — packages in a multi-package install are evaluated
+  **sequentially**. A bounded fan-out (à la the hookshot example's `CheckAll`)
+  is the obvious next step given each spec does 2–3 network/subprocess calls.
+  Single-package installs (the common case) are unaffected.
+- **Session memoization** — no cross-invocation verdict cache yet; each hook
+  process is one-shot. A per-process memo helps only for repeated specs in one
+  command.
+- **Other clients** — pnpm/yarn/bun recognized nowhere; seam is a one-line
+  addition in `parse.parseSegment`. **PyPI/pip** entirely out of scope for v1.
+- **Explicitly out of scope (per spec):** cross-registry confusion, fuzzy
+  typosquat name-similarity, review of agent-written code.
+
+## Decisions worth knowing
+
+- **pkgxray "verdict" is really `decision`.** The prompt said the guard JSON
+  carries `verdict, findings[]`; the live CLI + `docs/json-schema.md` show
+  top-level **`decision`** (allow/review/block, and in practice `safe`) with
+  findings under **`report.findings[]`**. The wrapper matches reality.
+- **pkgxray Unknown → REVIEW.** When pkgxray can't produce a verdict (error /
+  unparseable), the gate maps it to `review` to stay inside the allow/review/block
+  scheme and never fail open; policy then decides.
+- **Registry lookup error is non-fatal.** If npm is unreachable we can't confirm
+  existence/freshness; we note it and let pkgxray decide rather than hard-failing
+  every install on a flaky registry.
+- **Freshness keys on package age (`time.created`),** per your choice — the
+  sharpest just-squatted signal. Unknown download stats (very new package) count
+  as "low", which only matters when the age half also trips.

@@ -1,0 +1,260 @@
+// Command phantompkg is a hookshot hook binary that gates an AI coding agent's
+// npm install/run commands, stopping slopsquatted or hallucinated packages
+// before they install.
+//
+// For each package a command would fetch it runs three checks, cheapest first:
+//
+//  1. Existence — is the name in the npm registry at all? If not, hard stop.
+//  2. Freshness — suspiciously new AND low-download? REVIEW-eligible on its own.
+//  3. pkgxray guard — the full supply-chain verdict (subprocess, not vendored).
+//
+// The results fold into one verdict (allow / review / block; non-existent is
+// its own outcome) and the policy maps that to a hook action.
+//
+// Hook usage (Claude Code settings.json; the same binary also serves Codex,
+// Cursor, Droid, and Cascade via hookshot's unified handler):
+//
+//	"PreToolUse": [{ "matcher": "Bash",
+//	  "hooks": [{ "type": "command",
+//	    "command": "/abs/path/to/phantompkg claude-pre-tool-use" }] }]
+//
+// Out-of-band subcommands (not hook events):
+//
+//	phantompkg preflight              report whether pkgxray is resolvable
+//	phantompkg check <cmd | name…>    evaluate a command or bare names, print
+//	                                  full JSON evidence, exit 0=allow 2=block 3=review
+//
+// Configuration:
+//
+//	PHANTOMPKG_CONFIG   path to the JSON config (else ~/.config/phantompkg/config.json)
+//	PHANTOMPKG_DISABLE  set to "1" to bypass all checks (operator kill switch)
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/CorridorSecurity/hookshot"
+	"github.com/adamsjack711-ux/phantompkg/internal/config"
+	"github.com/adamsjack711-ux/phantompkg/internal/gate"
+	"github.com/adamsjack711-ux/phantompkg/internal/parse"
+	"github.com/adamsjack711-ux/phantompkg/internal/pkgxray"
+	"github.com/adamsjack711-ux/phantompkg/internal/registry"
+)
+
+// appConfig is the loaded config plus process-level runtime flags.
+type appConfig struct {
+	config.Config
+	disabled bool
+}
+
+func main() {
+	// Out-of-band subcommands are matched before hookshot's event dispatch.
+	// hookshot.RunCommand() reads os.Args[1] as the hook name (e.g.
+	// "claude-pre-tool-use"), so only our own reserved words are intercepted.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "preflight":
+			os.Exit(runPreflight(loadConfig()))
+		case "check":
+			os.Exit(runCheck(loadConfig(), os.Args[2:]))
+		}
+	}
+
+	app := loadConfig()
+
+	hookshot.OnBeforeExecution(func(ctx hookshot.ExecutionContext) hookshot.ExecutionDecision {
+		if app.disabled || ctx.Type != hookshot.ExecutionShell {
+			return hookshot.AllowExecution()
+		}
+		specs := parse.ParseInstalls(ctx.Command)
+		if len(specs) == 0 {
+			return hookshot.AllowExecution()
+		}
+		// Preflight, scoped to the moment we actually need pkgxray: fail LOUDLY
+		// and closed with install instructions rather than let a missing
+		// dependency surface as a cryptic subprocess error mid-install.
+		if !pkgxray.Available(app.PkgxrayBin) {
+			return hookshot.DenyExecution(missingPkgxrayMessage(app.PkgxrayBin))
+		}
+		return decideHook(app, specs)
+	})
+
+	hookshot.RunCommand()
+}
+
+// decideHook evaluates every spec, writes the full JSON evidence to stderr for
+// the record (stdout is hookshot's protocol channel), and returns the folded
+// hook decision.
+func decideHook(app appConfig, specs []parse.Spec) hookshot.ExecutionDecision {
+	evals := evaluate(app, specs)
+	action := gate.WorstAction(app.Policy, evals)
+
+	writeEvidence(os.Stderr, buildReport("", evals, app.Policy))
+
+	switch action {
+	case gate.ActionDeny:
+		return hookshot.DenyExecution(renderReason(evals))
+	case gate.ActionAsk:
+		return hookshot.AskExecution(renderReason(evals))
+	default:
+		return hookshot.AllowExecutionWithReason("phantompkg: no supply-chain concern in " + joinRefs(specs))
+	}
+}
+
+// evaluate runs the gate over every spec (sequentially in v1 — see STATUS.md
+// for the planned bounded-concurrency fan-out).
+func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
+	g := gate.Gate{
+		Registry:     registry.New(),
+		Guard:        pkgxray.Guard{Bin: app.PkgxrayBin, Timeout: 60 * time.Second},
+		AgeDays:      app.FreshnessAgeDays,
+		MinDownloads: app.MinWeeklyDownloads,
+	}
+	ctx := context.Background()
+	evals := make([]gate.Evaluation, 0, len(specs))
+	for _, s := range specs {
+		evals = append(evals, g.Evaluate(ctx, s))
+	}
+	return evals
+}
+
+// --- out-of-band subcommands -------------------------------------------------
+
+func runPreflight(app appConfig) int {
+	if pkgxray.Available(app.PkgxrayBin) {
+		fmt.Printf("phantompkg preflight OK: %q is on PATH\n", app.PkgxrayBin)
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, missingPkgxrayMessage(app.PkgxrayBin))
+	return 1
+}
+
+// runCheck evaluates either a shell command or a list of bare package names and
+// prints the full JSON evidence report to stdout, exiting with pkgxray's code
+// convention (0 allow, 2 block/nonexistent, 3 review).
+func runCheck(app appConfig, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: phantompkg check <shell-command | package-name…>")
+		return 2
+	}
+	if !pkgxray.Available(app.PkgxrayBin) {
+		fmt.Fprintln(os.Stderr, missingPkgxrayMessage(app.PkgxrayBin))
+		return 2
+	}
+
+	command := strings.Join(args, " ")
+	specs := parse.ParseInstalls(command)
+	if len(specs) == 0 {
+		// Not a recognized install command — treat each non-flag arg as a bare
+		// package name so `phantompkg check express left-pad` works.
+		command = ""
+		for _, a := range args {
+			if s, ok := parse.BareName(a); ok {
+				specs = append(specs, s)
+			}
+		}
+	}
+	if len(specs) == 0 {
+		fmt.Fprintln(os.Stderr, "phantompkg: no npm package to check in the given input")
+		return 0
+	}
+
+	evals := evaluate(app, specs)
+	report := buildReport(command, evals, app.Policy)
+	writeEvidence(os.Stdout, report)
+	return gate.ExitCode(report.Status)
+}
+
+// --- reporting ---------------------------------------------------------------
+
+// Report is the top-level JSON evidence document.
+type Report struct {
+	Command     string            `json:"command,omitempty"`
+	Policy      config.Policy     `json:"policy"`
+	Status      gate.Status       `json:"status"`
+	Action      gate.Action       `json:"action"`
+	Evaluations []gate.Evaluation `json:"evaluations"`
+}
+
+func buildReport(command string, evals []gate.Evaluation, policy config.Policy) Report {
+	return Report{
+		Command:     command,
+		Policy:      policy,
+		Status:      gate.WorstStatus(evals),
+		Action:      gate.WorstAction(policy, evals),
+		Evaluations: evals,
+	}
+}
+
+func writeEvidence(w *os.File, report Report) {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(report)
+}
+
+// renderReason is the human-readable message carried back to the agent on a
+// deny/ask. The machine-readable evidence goes to stderr / the check report.
+func renderReason(evals []gate.Evaluation) string {
+	var b strings.Builder
+	b.WriteString("phantompkg stopped this install:")
+	for _, ev := range evals {
+		if ev.Status == gate.StatusAllow {
+			continue
+		}
+		b.WriteString("\n  • ")
+		b.WriteString(ev.Spec.Ref)
+		b.WriteString(" → ")
+		b.WriteString(string(ev.Status))
+		b.WriteString(" (via ")
+		b.WriteString(ev.DecidedBy)
+		b.WriteString(")")
+		for _, r := range ev.Reasons {
+			b.WriteString("\n      - ")
+			b.WriteString(r)
+		}
+	}
+	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
+	return b.String()
+}
+
+func joinRefs(specs []parse.Spec) string {
+	refs := make([]string, len(specs))
+	for i, s := range specs {
+		refs[i] = s.Ref
+	}
+	return strings.Join(refs, ", ")
+}
+
+func missingPkgxrayMessage(bin string) string {
+	return "phantompkg: required dependency `" + bin + "` is not on PATH — cannot vet this install.\n" +
+		"Install it with `npm i -g pkgxray` (or set PkgxrayBin / PHANTOMPKG_CONFIG to its path), then retry.\n" +
+		"This install is denied rather than allowed unchecked. Set PHANTOMPKG_DISABLE=1 to bypass phantompkg entirely."
+}
+
+// --- config loading ----------------------------------------------------------
+
+func loadConfig() appConfig {
+	path := os.Getenv("PHANTOMPKG_CONFIG")
+	if path == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			candidate := filepath.Join(home, ".config", "phantompkg", "config.json")
+			if _, err := os.Stat(candidate); err == nil {
+				path = candidate
+			}
+		}
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		// A malformed config is loud, but must never fail OPEN: warn and fall
+		// back to the strict defaults so the gate keeps protecting.
+		fmt.Fprintf(os.Stderr, "phantompkg: ignoring invalid config %q: %v\n", path, err)
+		cfg = config.Default()
+	}
+	return appConfig{Config: cfg, disabled: os.Getenv("PHANTOMPKG_DISABLE") == "1"}
+}
