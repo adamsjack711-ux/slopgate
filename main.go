@@ -20,6 +20,7 @@
 //
 // Out-of-band subcommands (not hook events):
 //
+//	phantompkg version                print the build version
 //	phantompkg preflight              report whether pkgxray is resolvable
 //	phantompkg check <cmd | name…>    evaluate a command or bare names, print
 //	                                  full JSON evidence, exit 0=allow 2=block 3=review
@@ -52,6 +53,9 @@ import (
 	"github.com/adamsjack711-ux/phantompkg/internal/registry"
 )
 
+// version is stamped at release time via -ldflags "-X main.version=<tag>".
+var version = "dev"
+
 // appConfig is the loaded config plus process-level runtime flags.
 type appConfig struct {
 	config.Config
@@ -65,6 +69,9 @@ func main() {
 	// "claude-pre-tool-use"), so only our own reserved words are intercepted.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Println("phantompkg " + version)
+			os.Exit(0)
 		case "preflight":
 			os.Exit(runPreflight(loadConfig()))
 		case "check":
