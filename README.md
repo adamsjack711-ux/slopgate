@@ -1,5 +1,7 @@
 # phantompkg
 
+[![CI](https://github.com/adamsjack711-ux/phantompkg/actions/workflows/ci.yml/badge.svg)](https://github.com/adamsjack711-ux/phantompkg/actions/workflows/ci.yml)
+
 A hook that sits in front of an AI coding agent's npm install/run commands and
 stops **slopsquatted or hallucinated packages** before they install.
 

@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      # phantompkg and its hookshot dependency are checked out side by side so
+      # the `replace github.com/CorridorSecurity/hookshot => ../hookshot` in
+      # go.mod resolves (the fork is public and untagged, so it can't be
+      # `go get`-ed at a version). Both live under $GITHUB_WORKSPACE.
+      - name: Check out phantompkg
+        uses: actions/checkout@v4
+        with:
+          path: phantompkg
+
+      - name: Check out hookshot fork (replace target)
+        uses: actions/checkout@v4
+        with:
+          repository: adamsjack711-ux/hookshot
+          path: hookshot
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: phantompkg/go.mod
+          cache-dependency-path: phantompkg/go.sum
+
+      - name: gofmt
+        working-directory: phantompkg
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: phantompkg
+        run: go vet ./...
+
+      - name: Build
+        working-directory: phantompkg
+        run: go build ./...
+
+      - name: Test (race)
+        working-directory: phantompkg
+        run: go test -race ./...
