@@ -24,6 +24,12 @@ type Spec struct {
 	Ref     string `json:"ref"`     // pkgxray reference: "npm:<name>" or "npm:<name>@<version>"
 	Raw     string `json:"raw"`     // original token, for messages
 	Runner  bool   `json:"runner"`  // true for npx / npm exec — runs package code immediately
+
+	// Manifest marks a bare `npm install` / `npm ci`: no package is named on the
+	// command line, so the packages come from package.json. It carries no Name;
+	// the caller expands it against the manifest (or asks) rather than checking a
+	// single package. See internal/manifest and the gate's manifest handling.
+	Manifest bool `json:"manifest,omitempty"`
 }
 
 // ParseInstalls extracts the npm package specs a shell command would fetch.
@@ -65,7 +71,10 @@ func replaceAll(s string, olds []string, replacement string) string {
 }
 
 func parseSegment(seg string) []Spec {
-	toks := tokenize(seg)
+	// Strip leading env-var assignments and command wrappers so the real
+	// command surfaces: `NODE_ENV=prod npm i x` and `sudo npm i x` are still
+	// npm installs, not unrecognized shapes to wave through.
+	toks := stripCommandPrefix(tokenize(seg))
 	if len(toks) == 0 {
 		return nil
 	}
@@ -78,6 +87,62 @@ func parseSegment(seg string) []Spec {
 		// "dlx"/"x"/"pnpx"/"bunx" runners here to widen client coverage in v2.
 	}
 	return nil
+}
+
+// commandWrappers run another command given as their trailing arguments. A
+// leading wrapper (and any of its flags) is skipped so the wrapped npm/npx
+// command is still recognized. Deliberately conservative: only programs whose
+// entire purpose is to exec a following command, so we never misread a real
+// argument as the command.
+var commandWrappers = map[string]bool{
+	"sudo": true, "doas": true, "command": true, "env": true, "exec": true,
+	"time": true, "nice": true, "nohup": true, "setsid": true,
+	"stdbuf": true, "ionice": true, "proxychains": true, "proxychains4": true,
+}
+
+// stripCommandPrefix consumes leading `KEY=VALUE` env-var assignments and known
+// command wrappers (with their flags) from the front of a segment's tokens,
+// returning the tokens that start the real command. It stops at the first token
+// that isn't a prefix element, so `NODE_ENV=prod sudo -E npm i x` resolves to
+// `npm i x` while `echo npm i x` is left untouched (echo isn't a wrapper).
+//
+// A wrapper flag that takes a separate-token value (e.g. `sudo -u root`) is not
+// modeled: the value stops the scan, so such a form isn't recognized — the same
+// (fail-open) result as before, not a regression.
+func stripCommandPrefix(toks []string) []string {
+	for len(toks) > 0 {
+		switch {
+		case isEnvAssignment(toks[0]):
+			toks = toks[1:]
+		case commandWrappers[path.Base(toks[0])]:
+			toks = toks[1:]
+			for len(toks) > 0 && isFlag(toks[0]) {
+				toks = toks[1:]
+			}
+		default:
+			return toks
+		}
+	}
+	return toks
+}
+
+// isEnvAssignment reports whether tok is a shell env-var assignment of the form
+// NAME=VALUE, where NAME is a valid shell identifier. This keeps a package spec
+// like "express@1=2" or a flag like "-x=y" from being mistaken for one.
+func isEnvAssignment(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i, r := range tok[:eq] {
+		switch {
+		case r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z'):
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // npm subcommands that add named packages from the registry. Includes npm's
@@ -95,15 +160,31 @@ func parseNpm(args []string) []Spec {
 	if args[0] == "exec" {
 		return parseRunner(args[1:])
 	}
+	// `npm ci` installs the whole lockfile; nothing is named on the CLI.
+	if args[0] == "ci" {
+		return []Spec{manifestSpec("npm ci")}
+	}
 	if !installSubcommands[args[0]] {
 		return nil
 	}
+	sawPkgToken := false
 	var specs []Spec
 	for _, tok := range args[1:] {
-		if isFlag(tok) || !isRegistrySpec(tok) {
+		if isFlag(tok) {
 			continue
 		}
+		sawPkgToken = true // a non-flag argument — a package was named
+		if !isRegistrySpec(tok) {
+			continue // local path / url / git / workspace spec: out of scope
+		}
 		specs = append(specs, makeSpec(tok, false))
+	}
+	// A bare `npm install` / `npm i` (only flags, no package argument) installs
+	// the dependencies declared in package.json — which aren't on the command
+	// line. Surface it as a manifest install so the gate can read package.json
+	// (or ask) instead of silently allowing an agent-edited manifest through.
+	if len(specs) == 0 && !sawPkgToken {
+		return []Spec{manifestSpec("npm " + args[0])}
 	}
 	return specs
 }
@@ -146,6 +227,13 @@ func makeSpec(tok string, runner bool) Spec {
 		ref += "@" + version
 	}
 	return Spec{Name: name, Version: version, Ref: ref, Raw: tok, Runner: runner}
+}
+
+// manifestSpec builds the marker for a bare, manifest-driven install. It has no
+// Name; Ref/Raw carry the command form ("npm install", "npm ci") for messages
+// and dedupe.
+func manifestSpec(raw string) Spec {
+	return Spec{Ref: raw, Raw: raw, Manifest: true}
 }
 
 // splitNameVersion separates "name@version" while preserving a leading scope's

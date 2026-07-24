@@ -230,6 +230,52 @@ func TestSkipPkgxrayMode(t *testing.T) {
 	}
 }
 
+func TestManifestSpecReviews(t *testing.T) {
+	// A manifest spec that reaches the gate (couldn't enumerate package.json)
+	// must resolve to review without touching the registry or pkgxray.
+	client := &fakeClient{meta: registry.Meta{Exists: true}}
+	runner := &fakeRunner{stdout: safeJSON, exitCode: 0}
+	g := newGate(client, runner)
+	g.SkipPkgxray = true
+	ev := g.Evaluate(context.Background(), parse.Spec{Ref: "npm install", Raw: "npm install", Manifest: true})
+
+	if ev.Status != StatusReview || ev.DecidedBy != "manifest" {
+		t.Fatalf("manifest spec = %s via %s, want review via manifest", ev.Status, ev.DecidedBy)
+	}
+	if client.hits != 0 {
+		t.Fatal("a manifest spec must not hit the registry (nothing to look up)")
+	}
+	if runner.calls != 0 {
+		t.Fatal("a manifest spec must not run pkgxray")
+	}
+	if Decide(config.Balanced, ev.Status) != ActionAsk {
+		t.Fatal("manifest review should ask under balanced")
+	}
+	if Decide(config.Strict, ev.Status) != ActionDeny {
+		t.Fatal("manifest review should deny under strict")
+	}
+}
+
+func TestSkipModeRegistryErrorHoldsForReview(t *testing.T) {
+	// In skip mode there is no pkgxray backstop, so a registry lookup error must
+	// NOT fail open to allow — it holds the package for review.
+	client := &fakeClient{err: context.DeadlineExceeded}
+	runner := &fakeRunner{stdout: safeJSON, exitCode: 0}
+	g := newGate(client, runner)
+	g.SkipPkgxray = true
+	ev := g.Evaluate(context.Background(), spec("unconfirmable", false))
+
+	if ev.Status != StatusReview {
+		t.Fatalf("skip-mode registry error = %s, want review (fail-closed, not allow)", ev.Status)
+	}
+	if runner.calls != 0 {
+		t.Fatal("pkgxray must not run in skip mode")
+	}
+	if Decide(config.Balanced, ev.Status) != ActionAsk {
+		t.Fatal("skip-mode registry error should ask under balanced, not allow")
+	}
+}
+
 func spec(name string, runner bool) parse.Spec {
 	return parse.Spec{Name: name, Ref: "npm:" + name, Raw: name, Runner: runner}
 }

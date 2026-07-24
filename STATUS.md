@@ -39,17 +39,37 @@ exit 2 + stderr).
 - **Live wiring** — installed at `~/.local/bin/phantompkg` and added to
   `~/.claude/settings.json` as a 2nd `PreToolUse` Bash hook alongside `pkgxray-guard`.
 
+## Hardening added post-review (2026-07-23)
+
+Closing the highest-value gaps found in a critical self-review:
+
+- **Command recognition no longer fails open on common shapes.**
+  `parse.stripCommandPrefix` strips leading env-var assignments
+  (`NODE_ENV=prod npm i x`) and command wrappers (`sudo`/`command`/`env`/`time`/
+  `nice`/`nohup`/… `npm i x`) so those are gated instead of silently allowed.
+  Separate-token flag values (`nice -n 10`) remain unmodeled (documented no-op).
+- **Bare `npm install` / `npm ci` are gated via the manifest.**
+  `internal/manifest.Deps` reads direct deps from `package.json` (in the agent's
+  cwd, available on Claude Code/Cursor/Cascade); `expandManifests` turns the bare
+  install into a spec per dependency. Catches the agent-edits-manifest-then-runs-
+  `npm install` path. Non-registry deps skipped; unreadable manifest → held for
+  **review** (never silent allow). Cwd-less agents (Codex/Droid) fall back to
+  review.
+- **Skip-mode no longer fails open on a registry error.** With `skipPkgxray`
+  there's no pkgxray backstop, so a registry lookup error now resolves to
+  **review** (was: allow). See `gate.Evaluate`.
+- **Bounded concurrency** — `evaluate` fans specs out (cap 8), order-preserving;
+  a manifest that expands to many deps no longer runs serially.
+
 ## Stubbed / deliberately deferred (clean seams left)
 
-- **Concurrency** — packages in a multi-package install are evaluated
-  **sequentially**. A bounded fan-out (à la the hookshot example's `CheckAll`)
-  is the obvious next step given each spec does 2–3 network/subprocess calls.
-  Single-package installs (the common case) are unaffected.
 - **Session memoization** — no cross-invocation verdict cache yet; each hook
   process is one-shot. A per-process memo helps only for repeated specs in one
   command.
 - **Other clients** — pnpm/yarn/bun recognized nowhere; seam is a one-line
   addition in `parse.parseSegment`. **PyPI/pip** entirely out of scope for v1.
+- **Manifest reading is direct-deps only** — the lockfile's transitive closure
+  isn't scanned (a hallucinated package is a *direct* dep the agent controls).
 - **Explicitly out of scope (per spec):** cross-registry confusion, fuzzy
   typosquat name-similarity, review of agent-written code.
 

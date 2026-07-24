@@ -43,11 +43,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CorridorSecurity/hookshot"
 	"github.com/adamsjack711-ux/phantompkg/internal/config"
 	"github.com/adamsjack711-ux/phantompkg/internal/gate"
+	"github.com/adamsjack711-ux/phantompkg/internal/manifest"
 	"github.com/adamsjack711-ux/phantompkg/internal/parse"
 	"github.com/adamsjack711-ux/phantompkg/internal/pkgxray"
 	"github.com/adamsjack711-ux/phantompkg/internal/registry"
@@ -88,6 +90,15 @@ func main() {
 		specs := parse.ParseInstalls(ctx.Command)
 		if len(specs) == 0 {
 			return hookshot.AllowExecution()
+		}
+		// A bare `npm install` / `npm ci` names no packages; expand it against
+		// package.json in the agent's working directory so each declared
+		// dependency is gated by name. When the manifest can't be read (cwd
+		// absent on some agents, or no package.json), the marker survives and the
+		// gate holds it for review.
+		specs = expandManifests(specs, ctx.Cwd)
+		if len(specs) == 0 {
+			return hookshot.AllowExecution() // manifest declared nothing to install
 		}
 		// Preflight, scoped to the moment we actually need pkgxray: fail LOUDLY
 		// and closed with install instructions rather than let a missing
@@ -133,8 +144,13 @@ func allowReason(app appConfig, specs []parse.Spec) string {
 	return "phantompkg: no supply-chain concern in " + joinRefs(specs)
 }
 
-// evaluate runs the gate over every spec (sequentially in v1 — see STATUS.md
-// for the planned bounded-concurrency fan-out).
+// maxParallelEvals bounds concurrent per-package evaluation. Each eval is one
+// or two registry round-trips (skip mode) or a pkgxray subprocess; a manifest
+// install can fan out to dozens of packages, so they run in parallel with a cap
+// that keeps the registry politely used and pkgxray subprocesses bounded.
+const maxParallelEvals = 8
+
+// evaluate runs the gate over every spec, concurrently but order-preserving.
 func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
 	g := gate.Gate{
 		Registry:     registry.New(),
@@ -144,11 +160,55 @@ func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
 		SkipPkgxray:  app.SkipPkgxray,
 	}
 	ctx := context.Background()
-	evals := make([]gate.Evaluation, 0, len(specs))
-	for _, s := range specs {
-		evals = append(evals, g.Evaluate(ctx, s))
+	evals := make([]gate.Evaluation, len(specs))
+	sem := make(chan struct{}, maxParallelEvals)
+	var wg sync.WaitGroup
+	for i, s := range specs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, s parse.Spec) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			evals[i] = g.Evaluate(ctx, s)
+		}(i, s)
 	}
+	wg.Wait()
 	return evals
+}
+
+// expandManifests replaces each manifest-driven install spec (bare
+// `npm install` / `npm ci`) with a spec per declared package.json dependency,
+// so the packages are gated by name. When the manifest can't be read the marker
+// is kept so the gate holds it for review. Results are de-duplicated by ref.
+func expandManifests(specs []parse.Spec, cwd string) []parse.Spec {
+	out := make([]parse.Spec, 0, len(specs))
+	seen := make(map[string]bool, len(specs))
+	add := func(s parse.Spec) {
+		if s.Ref != "" && seen[s.Ref] {
+			return
+		}
+		seen[s.Ref] = true
+		out = append(out, s)
+	}
+	for _, s := range specs {
+		if !s.Manifest {
+			add(s)
+			continue
+		}
+		names, ok := manifest.Deps(cwd)
+		if !ok {
+			add(s) // manifest unreadable → keep marker; the gate asks
+			continue
+		}
+		for _, n := range names {
+			if dep, ok := parse.BareName(n); ok {
+				add(dep)
+			}
+		}
+		// ok with no names: package.json declares nothing to install → drop the
+		// marker (evaluate sees one fewer spec; nothing to vet).
+	}
+	return out
 }
 
 // --- out-of-band subcommands -------------------------------------------------
@@ -191,6 +251,9 @@ func runCheck(app appConfig, args []string) int {
 			}
 		}
 	}
+	// Expand a bare `npm install` / `npm ci` against package.json in the current
+	// directory so `phantompkg check 'npm install'` vets the declared deps.
+	specs = expandManifests(specs, ".")
 	if len(specs) == 0 {
 		fmt.Fprintln(os.Stderr, "phantompkg: no npm package to check in the given input")
 		return 0

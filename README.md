@@ -16,6 +16,29 @@ It reuses [hookshot](https://github.com/CorridorSecurity/hookshot) (imported as
 a Go library) so one binary hooks Claude Code, Codex, Cursor, Windsurf Cascade,
 and Factory Droid from a single unified handler.
 
+## What counts as an install
+
+Before judging anything, phantompkg has to find the packages a command would
+fetch. It recognizes `npm install|i|add`, `npm ci`, `npm exec`, and `npx`, and:
+
+- **Strips leading env-var assignments and command wrappers**, so
+  `NODE_ENV=production npm i x`, `sudo npm i x`, and `env FOO=bar npm i x` are
+  still seen as npm installs rather than waved through as unrecognized shapes.
+  (A wrapper flag that takes a *separate-token* value — `nice -n 10 …` — isn't
+  modeled; that stays a no-op, as before.)
+- **Expands a bare `npm install` / `npm ci`** — which names no packages — by
+  reading the direct dependencies from `package.json` in the agent's working
+  directory and gating each by name. This catches the common path where an agent
+  writes a hallucinated dependency into the manifest and then runs a plain
+  `npm install`. When the manifest can't be read (working directory unavailable
+  on some agents, or no `package.json`), the install is held for **review**
+  instead of allowed. Only direct deps are read — not the lockfile's transitive
+  closure — and non-registry deps (`git:`/`file:`/`workspace:`/url/alias) are
+  skipped so a legitimate non-registry dependency isn't false-denied.
+
+Packages are evaluated concurrently (bounded), so a manifest that fans out to
+many dependencies doesn't stall the install serially.
+
 ## How a command is judged
 
 For each npm package a command would fetch, three checks run cheapest-first,

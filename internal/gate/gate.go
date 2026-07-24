@@ -70,13 +70,27 @@ func (g Gate) Evaluate(ctx context.Context, spec parse.Spec) Evaluation {
 	}
 	ev := Evaluation{Spec: spec, Status: StatusAllow, DecidedBy: "pkgxray"}
 
+	// A manifest spec that reached the gate means the caller couldn't enumerate
+	// package.json (no cwd, or no/unreadable manifest). The packages a bare
+	// `npm install` / `npm ci` would fetch are unknown, so the honest verdict is
+	// REVIEW — the policy layer turns that into ask (balanced) or deny (strict),
+	// never a silent allow.
+	if spec.Manifest {
+		ev.Status, ev.DecidedBy = StatusReview, "manifest"
+		ev.Reasons = append(ev.Reasons,
+			fmt.Sprintf("`%s` installs the dependencies in package.json, which couldn't be read here — the packages can't be vetted individually", spec.Ref))
+		return ev
+	}
+
 	// 1. Existence — cheapest and definitive.
 	meta, err := g.Registry.Lookup(ctx, spec.Name)
-	if err != nil {
+	registryErr := err != nil
+	if registryErr {
 		// Registry unreachable: we can't confirm existence or freshness. Note it
 		// and fall through to pkgxray rather than hard-failing every install on a
 		// flaky registry; if pkgxray also can't decide, the Unknown->REVIEW mapping
-		// keeps us from failing open.
+		// keeps us from failing open. In skip mode there is no pkgxray backstop, so
+		// the skip branch below fails closed to REVIEW instead of allowing blind.
 		ev.Reasons = append(ev.Reasons, "registry lookup failed: "+err.Error())
 	} else {
 		ev.Existence = &meta
@@ -95,12 +109,19 @@ func (g Gate) Evaluate(ctx context.Context, spec parse.Spec) Evaluation {
 	// 3. pkgxray guard — unless configured to defer supply-chain analysis to a
 	// separate pkgxray gate. In skip mode the verdict rests on existence +
 	// freshness alone: nonexistent already returned above, so this is
-	// freshness-eligible => review, otherwise allow.
+	// freshness-eligible => review, otherwise allow — EXCEPT when the registry
+	// lookup errored, where "allow" would fail open (no pkgxray to catch it), so
+	// an unconfirmed package is held at REVIEW.
 	if g.SkipPkgxray {
-		if ev.Freshness != nil && ev.Freshness.Eligible {
+		switch {
+		case registryErr:
+			ev.Status, ev.DecidedBy = StatusReview, "existence"
+			ev.Reasons = append(ev.Reasons,
+				"could not confirm the package against the npm registry — holding for review (fail-closed)")
+		case ev.Freshness != nil && ev.Freshness.Eligible:
 			ev.Status, ev.DecidedBy = StatusReview, "freshness"
 			ev.Reasons = append(ev.Reasons, ev.Freshness.Reasons...)
-		} else {
+		default:
 			ev.Status, ev.DecidedBy = StatusAllow, "freshness"
 		}
 		return ev
