@@ -1,4 +1,4 @@
-// Package pkgxray wraps the external `pkgxray` CLI as a subprocess. phantompkg
+// Package pkgxray wraps the external `pkgxray` CLI as a subprocess. slopgate
 // deliberately does NOT reimplement OSV checks, static heuristics, or
 // prompt-injection detection — that logic lives in pkgxray and stays there.
 // This package only shells out to `pkgxray guard <ref> --format json` and parses

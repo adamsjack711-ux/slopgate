@@ -42,7 +42,7 @@ func ParseInstalls(command string) []Spec {
 }
 
 // BareName builds a Spec for a package name given directly (no surrounding
-// command), used by the `check` CLI so `phantompkg check express` works.
+// command), used by the `check` CLI so `slopgate check express` works.
 func BareName(tok string) (Spec, bool) {
 	if !isRegistrySpec(tok) {
 		return Spec{}, false

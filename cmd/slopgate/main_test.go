@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/CorridorSecurity/hookshot"
-	"github.com/adamsjack711-ux/phantompkg/internal/gate"
-	"github.com/adamsjack711-ux/phantompkg/internal/parse"
+	"github.com/adamsjack711-ux/slopgate/internal/gate"
+	"github.com/adamsjack711-ux/slopgate/internal/parse"
 )
 
 func refs(specs []parse.Spec) []string {

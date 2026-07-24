@@ -4,7 +4,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "/absolute/path/to/phantompkg claude-pre-tool-use" }
+          { "type": "command", "command": "/absolute/path/to/slopgate claude-pre-tool-use" }
         ]
       }
     ]

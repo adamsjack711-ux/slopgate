@@ -13,14 +13,14 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     steps:
-      # phantompkg and its hookshot dependency are checked out side by side so
+      # slopgate and its hookshot dependency are checked out side by side so
       # the `replace github.com/CorridorSecurity/hookshot => ../hookshot` in
       # go.mod resolves (the fork is public and untagged, so it can't be
       # `go get`-ed at a version). Both live under $GITHUB_WORKSPACE.
-      - name: Check out phantompkg
+      - name: Check out slopgate
         uses: actions/checkout@v4
         with:
-          path: phantompkg
+          path: slopgate
 
       - name: Check out hookshot fork (replace target)
         uses: actions/checkout@v4
@@ -37,11 +37,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: phantompkg/go.mod
-          cache-dependency-path: phantompkg/go.sum
+          go-version-file: slopgate/go.mod
+          cache-dependency-path: slopgate/go.sum
 
       - name: gofmt
-        working-directory: phantompkg
+        working-directory: slopgate
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -51,13 +51,13 @@ jobs:
           fi
 
       - name: go vet
-        working-directory: phantompkg
+        working-directory: slopgate
         run: go vet ./...
 
       - name: Build
-        working-directory: phantompkg
+        working-directory: slopgate
         run: go build ./...
 
       - name: Test (race)
-        working-directory: phantompkg
+        working-directory: slopgate
         run: go test -race ./...

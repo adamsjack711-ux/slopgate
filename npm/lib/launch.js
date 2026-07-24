@@ -1,11 +1,11 @@
 'use strict';
 
 // Thin Node shim: locate the bundled Go binary for this platform (or a
-// PHANTOMPKG_BIN override) and exec it, passing through argv, stdio, and the
+// SLOPGATE_BIN override) and exec it, passing through argv, stdio, and the
 // exit code. The npm package is just a delivery vehicle for the compiled
-// `phantompkg` binary — the gate itself is pure Go.
+// `slopgate` binary — the gate itself is pure Go.
 //
-// phantompkg is pure Go (no cgo), so the package ships prebuilt binaries for
+// slopgate is pure Go (no cgo), so the package ships prebuilt binaries for
 // darwin and linux on both arm64 and amd64.
 
 const { spawnSync } = require('child_process');
@@ -41,8 +41,8 @@ function launch(name) {
       'This package ships darwin/linux on arm64/amd64. On anything else, build'
     );
     console.error('from source (needs Go and the hookshot sibling repo):');
-    console.error('  git clone https://github.com/adamsjack711-ux/phantompkg');
-    console.error('  cd phantompkg && make build');
+    console.error('  git clone https://github.com/adamsjack711-ux/slopgate');
+    console.error('  cd slopgate && make build');
     console.error(`then point ${name.toUpperCase()}_BIN at the resulting binary.`);
     process.exit(1);
   }

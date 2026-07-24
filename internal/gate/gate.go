@@ -10,14 +10,14 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/adamsjack711-ux/phantompkg/internal/config"
-	"github.com/adamsjack711-ux/phantompkg/internal/parse"
-	"github.com/adamsjack711-ux/phantompkg/internal/pkgxray"
-	"github.com/adamsjack711-ux/phantompkg/internal/registry"
+	"github.com/adamsjack711-ux/slopgate/internal/config"
+	"github.com/adamsjack711-ux/slopgate/internal/parse"
+	"github.com/adamsjack711-ux/slopgate/internal/pkgxray"
+	"github.com/adamsjack711-ux/slopgate/internal/registry"
 )
 
 // Status is the final verdict for one package. allow/review/block are pkgxray's
-// scheme; nonexistent is phantompkg's own distinct outcome (the package name
+// scheme; nonexistent is slopgate's own distinct outcome (the package name
 // isn't in the registry at all).
 type Status string
 

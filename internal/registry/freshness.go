@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Freshness is phantompkg's freshness assessment of a package.
+// Freshness is slopgate's freshness assessment of a package.
 type Freshness struct {
 	// Eligible is true when the package is suspiciously new AND low-download —
 	// the shape of a hallucinated name that was just squatted. On its own this

@@ -1,19 +1,19 @@
-# phantompkg
+# slopgate
 
 **A hook that sits in front of your AI coding agent's npm installs and stops slopsquatted or hallucinated packages before they're ever fetched.**
 
-[![CI](https://github.com/adamsjack711-ux/phantompkg/actions/workflows/ci.yml/badge.svg)](https://github.com/adamsjack711-ux/phantompkg/actions/workflows/ci.yml)
+[![CI](https://github.com/adamsjack711-ux/slopgate/actions/workflows/ci.yml/badge.svg)](https://github.com/adamsjack711-ux/slopgate/actions/workflows/ci.yml)
 [![Go 1.21+](https://img.shields.io/badge/go-1.21+-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 <p align="center">
-  <img src="demo/phantompkg.gif" alt="phantompkg blocking a hallucinated npm package before it installs" width="820">
+  <img src="demo/slopgate.gif" alt="slopgate blocking a hallucinated npm package before it installs" width="820">
 </p>
 
 > A supply-chain scanner tells you a package was bad **after** it's in your `node_modules`.
-> phantompkg refuses to fetch a package that **shouldn't exist in the first place** — at the moment your agent types `npm install`.
+> slopgate refuses to fetch a package that **shouldn't exist in the first place** — at the moment your agent types `npm install`.
 
-LLM coding agents confidently invent package names that don't exist (`gpt-commit-assistant`, `ai-code-reviewer-toolkit`). Attackers register those hallucinated names and wait — *slopsquatting*. phantompkg does exactly one thing that a supply-chain scanner like [pkgxray](https://www.npmjs.com/package/pkgxray) doesn't: **npm registry existence + freshness checking** — is this package name real, and if so, is it suspiciously new / low-download in the shape of a name that was just squatted. For everything else (OSV, static heuristics, prompt-injection detection) it shells out to `pkgxray` and folds its verdict in. It never reimplements that analysis.
+LLM coding agents confidently invent package names that don't exist (`gpt-commit-assistant`, `ai-code-reviewer-toolkit`). Attackers register those hallucinated names and wait — *slopsquatting*. slopgate does exactly one thing that a supply-chain scanner like [pkgxray](https://www.npmjs.com/package/pkgxray) doesn't: **npm registry existence + freshness checking** — is this package name real, and if so, is it suspiciously new / low-download in the shape of a name that was just squatted. For everything else (OSV, static heuristics, prompt-injection detection) it shells out to `pkgxray` and folds its verdict in. It never reimplements that analysis.
 
 It reuses [hookshot](https://github.com/CorridorSecurity/hookshot) (imported as a Go library) so a single binary hooks **Claude Code, Codex, Cursor, Windsurf Cascade, and Factory Droid** from one unified handler.
 
@@ -21,27 +21,27 @@ It reuses [hookshot](https://github.com/CorridorSecurity/hookshot) (imported as 
 
 ## Install
 
-phantompkg is a single pure-Go binary.
+slopgate is a single pure-Go binary.
 
 ```bash
 # npm — ships prebuilt binaries for darwin/linux on arm64/amd64, no toolchain
-npm install -g phantompkg-cli
+npm install -g slopgate
 
 # from source (needs Go 1.21+ and the hookshot sibling repo checked out beside it)
-git clone https://github.com/adamsjack711-ux/phantompkg
+git clone https://github.com/adamsjack711-ux/slopgate
 git clone https://github.com/adamsjack711-ux/hookshot          # replace target
-cd phantompkg && make install                                  # builds → /usr/local/bin
+cd slopgate && make install                                  # builds → /usr/local/bin
 ```
 
 > `go install …@latest` isn't available yet: the build depends on a fork of hookshot via a local
-> `replace` directive, so hookshot must sit beside phantompkg. That goes away once hookshot is a tagged module.
+> `replace` directive, so hookshot must sit beside slopgate. That goes away once hookshot is a tagged module.
 
 Wire it into Claude Code (`settings.json`; the same binary serves the other agents via their own hook command names):
 
 ```json
 "PreToolUse": [{ "matcher": "Bash",
   "hooks": [{ "type": "command",
-    "command": "/abs/path/to/phantompkg claude-pre-tool-use" }] }]
+    "command": "/abs/path/to/slopgate claude-pre-tool-use" }] }]
 ```
 
 ---
@@ -72,12 +72,12 @@ The results fold into one verdict using pkgxray's scheme — `allow` / `review` 
 (`npx` / `npm exec` runners execute package code immediately, so a `review` that
 would be *allowed* under permissive is hardened to *ask*.)
 
-If `pkgxray` isn't on `PATH`, phantompkg **fails loudly and closed** with install
+If `pkgxray` isn't on `PATH`, slopgate **fails loudly and closed** with install
 instructions — never a cryptic subprocess error mid-install.
 
 ## What counts as an install
 
-Before judging anything, phantompkg has to find the packages a command would
+Before judging anything, slopgate has to find the packages a command would
 fetch. It recognizes `npm install|i|add`, `npm ci`, `npm exec`, and `npx`, and:
 
 - **Strips leading env-var assignments and command wrappers**, so
@@ -98,9 +98,9 @@ many dependencies doesn't stall the install serially.
 ## CLI (out-of-band, for testing / CI)
 
 ```bash
-phantompkg preflight              # is pkgxray resolvable?
-phantompkg check express          # evaluate a name or command, print JSON evidence
-phantompkg check 'npm i left-pad@1.3.0'
+slopgate preflight              # is pkgxray resolvable?
+slopgate check express          # evaluate a name or command, print JSON evidence
+slopgate check 'npm i left-pad@1.3.0'
 ```
 
 `check` prints the full evidence report to stdout and exits with pkgxray's
@@ -108,8 +108,8 @@ convention: **0** allow · **2** block/nonexistent · **3** review.
 
 ## Configuration
 
-A single JSON file (`~/.config/phantompkg/config.json`, or point at one with
-`PHANTOMPKG_CONFIG`). Omitted fields keep their defaults; unknown keys are
+A single JSON file (`~/.config/slopgate/config.json`, or point at one with
+`SLOPGATE_CONFIG`). Omitted fields keep their defaults; unknown keys are
 rejected so a typo is caught. See `config.example.json`.
 
 | field | default | meaning |
@@ -120,13 +120,13 @@ rejected so a typo is caught. See `config.example.json`.
 | `pkgxrayBin` | `pkgxray` | path/name of the pkgxray executable |
 | `skipPkgxray` | `false` | run existence + freshness only; skip the pkgxray subprocess (and its preflight) |
 
-`skipPkgxray: true` turns phantompkg into a pure existence/freshness pre-check —
+`skipPkgxray: true` turns slopgate into a pure existence/freshness pre-check —
 use it when a separate pkgxray gate (e.g. the `pkgxray-guard` hook) already runs,
 so npm installs aren't guarded twice.
 
 Environment:
-- `PHANTOMPKG_DISABLE=1` — bypass phantompkg entirely (operator kill switch)
-- `PHANTOMPKG_LOG` — evidence log sink: `stderr`, or a file path (default: off).
+- `SLOPGATE_DISABLE=1` — bypass slopgate entirely (operator kill switch)
+- `SLOPGATE_LOG` — evidence log sink: `stderr`, or a file path (default: off).
   Hooks are quiet by default; the agent sees only the decision reason.
 
 ## Agents
@@ -145,7 +145,7 @@ command name. All verified against a hallucinated install:
 **An `ask` never fails open.** On agents without an approval prompt
 (Codex/Droid/Cascade), hookshot enforces a review-tier `ask` as a hard block —
 so under `balanced` policy those agents behave like `strict` for the review tier
-(safe, just no prompt). phantompkg's deny/ask/allow → hook-decision mapping is
+(safe, just no prompt). slopgate's deny/ask/allow → hook-decision mapping is
 pinned by a test so a review can never silently become an allow.
 
 ## Design notes
@@ -154,7 +154,7 @@ The decisions worth knowing, and why they went the way they did.
 
 ### Non-existence is its own outcome
 
-A hallucinated name isn't a *risky* package — it's *no* package. phantompkg gives
+A hallucinated name isn't a *risky* package — it's *no* package. slopgate gives
 a registry 404 its own verdict (`nonexistent`) rather than folding it into
 "block", and short-circuits there: nothing to be fresh about, nothing for
 pkgxray to fetch. It always denies, under every policy. This is the single most
@@ -173,7 +173,7 @@ stats yet" reads as low, because that's part of the just-squatted signal.
 
 The obvious attack on a command-line gate is to not name the package on the
 command line: write it into `package.json`, then run a bare `npm install`.
-phantompkg reads the manifest's direct dependencies and gates each by name.
+slopgate reads the manifest's direct dependencies and gates each by name.
 It reads only direct deps — a hallucinated package is one the agent *wrote*, not
 a transitive it doesn't control — and skips non-registry sources so a `git:` or
 `file:` dependency is never false-denied.
@@ -181,7 +181,7 @@ a transitive it doesn't control — and skips non-registry sources so a `git:` o
 ### It shells out to pkgxray — it never reimplements it
 
 OSV lookups, static heuristics, and prompt-injection detection live in pkgxray
-and stay there. phantompkg calls `pkgxray guard <ref> --format json` as a
+and stay there. slopgate calls `pkgxray guard <ref> --format json` as a
 subprocess and folds the verdict in. Duplicating that logic would mean two
 things to keep correct and in sync; one source of truth is the whole point.
 
@@ -197,7 +197,7 @@ gate.
 ## Development
 
 ```bash
-make build      # build ./phantompkg (needs the hookshot sibling repo)
+make build      # build ./slopgate (needs the hookshot sibling repo)
 make test       # go test -race ./...
 make vet        # go vet
 make dist       # cross-compile release binaries for all platforms

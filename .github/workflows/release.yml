@@ -18,10 +18,10 @@ jobs:
     steps:
       # Same side-by-side layout as CI so the relative
       # `replace => ../hookshot` in go.mod resolves on the runner.
-      - name: Check out phantompkg
+      - name: Check out slopgate
         uses: actions/checkout@v4
         with:
-          path: phantompkg
+          path: slopgate
 
       - name: Check out hookshot fork (replace target)
         uses: actions/checkout@v4
@@ -36,28 +36,28 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: phantompkg/go.mod
-          cache-dependency-path: phantompkg/go.sum
+          go-version-file: slopgate/go.mod
+          cache-dependency-path: slopgate/go.sum
 
       - name: Build binaries
-        working-directory: phantompkg
+        working-directory: slopgate
         env:
           # On a tag push this is the tag; on manual dispatch use the input.
           VERSION: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          echo "Building phantompkg $VERSION"
+          echo "Building slopgate $VERSION"
           mkdir -p dist
-          # phantompkg is pure Go (no cgo), so cross-compiling is clean.
+          # slopgate is pure Go (no cgo), so cross-compiling is clean.
           for platform in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             os="${platform%/*}"; arch="${platform#*/}"
-            name="phantompkg_${VERSION}_${os}_${arch}"
+            name="slopgate_${VERSION}_${os}_${arch}"
             echo "  -> $name"
             mkdir -p "dist/$name"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
               go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "dist/$name/phantompkg" ./cmd/phantompkg
+              -o "dist/$name/slopgate" ./cmd/slopgate
             cp README.md config.example.json "dist/$name/"
             tar -C dist -czf "dist/${name}.tar.gz" "$name"
           done
@@ -65,7 +65,7 @@ jobs:
           echo "Artifacts:"; ls -1 dist/*.tar.gz dist/SHA256SUMS
 
       - name: Create GitHub release
-        working-directory: phantompkg
+        working-directory: slopgate
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.event.inputs.tag || github.ref_name }}

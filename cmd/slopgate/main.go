@@ -1,4 +1,4 @@
-// Command phantompkg is a hookshot hook binary that gates an AI coding agent's
+// Command slopgate is a hookshot hook binary that gates an AI coding agent's
 // npm install/run commands, stopping slopsquatted or hallucinated packages
 // before they install.
 //
@@ -16,20 +16,20 @@
 //
 //	"PreToolUse": [{ "matcher": "Bash",
 //	  "hooks": [{ "type": "command",
-//	    "command": "/abs/path/to/phantompkg claude-pre-tool-use" }] }]
+//	    "command": "/abs/path/to/slopgate claude-pre-tool-use" }] }]
 //
 // Out-of-band subcommands (not hook events):
 //
-//	phantompkg version                print the build version
-//	phantompkg preflight              report whether pkgxray is resolvable
-//	phantompkg check <cmd | name…>    evaluate a command or bare names, print
+//	slopgate version                print the build version
+//	slopgate preflight              report whether pkgxray is resolvable
+//	slopgate check <cmd | name…>    evaluate a command or bare names, print
 //	                                  full JSON evidence, exit 0=allow 2=block 3=review
 //
 // Configuration:
 //
-//	PHANTOMPKG_CONFIG   path to the JSON config (else ~/.config/phantompkg/config.json)
-//	PHANTOMPKG_DISABLE  set to "1" to bypass all checks (operator kill switch)
-//	PHANTOMPKG_LOG      evidence log sink: "stderr" or a file path (default: off)
+//	SLOPGATE_CONFIG   path to the JSON config (else ~/.config/slopgate/config.json)
+//	SLOPGATE_DISABLE  set to "1" to bypass all checks (operator kill switch)
+//	SLOPGATE_LOG      evidence log sink: "stderr" or a file path (default: off)
 //
 // The config's skipPkgxray flag runs existence/freshness only (no pkgxray
 // subprocess, no pkgxray preflight) — for when a separate pkgxray gate already
@@ -47,12 +47,12 @@ import (
 	"time"
 
 	"github.com/CorridorSecurity/hookshot"
-	"github.com/adamsjack711-ux/phantompkg/internal/config"
-	"github.com/adamsjack711-ux/phantompkg/internal/gate"
-	"github.com/adamsjack711-ux/phantompkg/internal/manifest"
-	"github.com/adamsjack711-ux/phantompkg/internal/parse"
-	"github.com/adamsjack711-ux/phantompkg/internal/pkgxray"
-	"github.com/adamsjack711-ux/phantompkg/internal/registry"
+	"github.com/adamsjack711-ux/slopgate/internal/config"
+	"github.com/adamsjack711-ux/slopgate/internal/gate"
+	"github.com/adamsjack711-ux/slopgate/internal/manifest"
+	"github.com/adamsjack711-ux/slopgate/internal/parse"
+	"github.com/adamsjack711-ux/slopgate/internal/pkgxray"
+	"github.com/adamsjack711-ux/slopgate/internal/registry"
 )
 
 // version is stamped at release time via -ldflags "-X main.version=<tag>".
@@ -62,7 +62,7 @@ var version = "dev"
 type appConfig struct {
 	config.Config
 	disabled bool
-	logDest  string // PHANTOMPKG_LOG: "" = off, "stderr"/"-" = stderr, else a file path
+	logDest  string // SLOPGATE_LOG: "" = off, "stderr"/"-" = stderr, else a file path
 }
 
 func main() {
@@ -72,7 +72,7 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "version", "--version", "-v":
-			fmt.Println("phantompkg " + version)
+			fmt.Println("slopgate " + version)
 			os.Exit(0)
 		case "preflight":
 			os.Exit(runPreflight(loadConfig()))
@@ -120,7 +120,7 @@ func decideHook(app appConfig, platform hookshot.Platform, specs []parse.Spec) h
 	action := gate.WorstAction(app.Policy, evals)
 
 	// Hooks are quiet by default: the agent sees only the decision reason.
-	// Evidence is logged only when PHANTOMPKG_LOG is set — never to the raw
+	// Evidence is logged only when SLOPGATE_LOG is set — never to the raw
 	// stderr that Droid/Cascade surface to the agent on a deny.
 	logEvidence(app.logDest, buildReport("", evals, app.Policy))
 
@@ -159,13 +159,13 @@ func platformPromptsOnAsk(p hookshot.Platform) bool {
 	}
 }
 
-// allowReason describes what phantompkg actually checked, so the reason doesn't
+// allowReason describes what slopgate actually checked, so the reason doesn't
 // claim a supply-chain verdict it never produced in existence/freshness-only mode.
 func allowReason(app appConfig, specs []parse.Spec) string {
 	if app.SkipPkgxray {
-		return "phantompkg: " + joinRefs(specs) + " exists and isn't suspiciously new (pkgxray gate deferred)"
+		return "slopgate: " + joinRefs(specs) + " exists and isn't suspiciously new (pkgxray gate deferred)"
 	}
-	return "phantompkg: no supply-chain concern in " + joinRefs(specs)
+	return "slopgate: no supply-chain concern in " + joinRefs(specs)
 }
 
 // maxParallelEvals bounds concurrent per-package evaluation. Each eval is one
@@ -239,11 +239,11 @@ func expandManifests(specs []parse.Spec, cwd string) []parse.Spec {
 
 func runPreflight(app appConfig) int {
 	if app.SkipPkgxray {
-		fmt.Println("phantompkg preflight OK: skipPkgxray=true — existence/freshness-only mode, pkgxray not required")
+		fmt.Println("slopgate preflight OK: skipPkgxray=true — existence/freshness-only mode, pkgxray not required")
 		return 0
 	}
 	if pkgxray.Available(app.PkgxrayBin) {
-		fmt.Printf("phantompkg preflight OK: %q is on PATH\n", app.PkgxrayBin)
+		fmt.Printf("slopgate preflight OK: %q is on PATH\n", app.PkgxrayBin)
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, missingPkgxrayMessage(app.PkgxrayBin))
@@ -255,7 +255,7 @@ func runPreflight(app appConfig) int {
 // convention (0 allow, 2 block/nonexistent, 3 review).
 func runCheck(app appConfig, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: phantompkg check <shell-command | package-name…>")
+		fmt.Fprintln(os.Stderr, "usage: slopgate check <shell-command | package-name…>")
 		return 2
 	}
 	if !app.SkipPkgxray && !pkgxray.Available(app.PkgxrayBin) {
@@ -267,7 +267,7 @@ func runCheck(app appConfig, args []string) int {
 	specs := parse.ParseInstalls(command)
 	if len(specs) == 0 {
 		// Not a recognized install command — treat each non-flag arg as a bare
-		// package name so `phantompkg check express left-pad` works.
+		// package name so `slopgate check express left-pad` works.
 		command = ""
 		for _, a := range args {
 			if s, ok := parse.BareName(a); ok {
@@ -276,10 +276,10 @@ func runCheck(app appConfig, args []string) int {
 		}
 	}
 	// Expand a bare `npm install` / `npm ci` against package.json in the current
-	// directory so `phantompkg check 'npm install'` vets the declared deps.
+	// directory so `slopgate check 'npm install'` vets the declared deps.
 	specs = expandManifests(specs, ".")
 	if len(specs) == 0 {
-		fmt.Fprintln(os.Stderr, "phantompkg: no npm package to check in the given input")
+		fmt.Fprintln(os.Stderr, "slopgate: no npm package to check in the given input")
 		return 0
 	}
 
@@ -341,9 +341,9 @@ func logEvidence(dest string, report Report) {
 // blocked. The machine-readable evidence goes to the log sink / check report.
 func denyReason(evals []gate.Evaluation) string {
 	var b strings.Builder
-	b.WriteString("phantompkg stopped this install:")
+	b.WriteString("slopgate stopped this install:")
 	writeEvalBullets(&b, evals)
-	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
+	b.WriteString("\nRun `slopgate check <name>` for the full evidence report.")
 	return b.String()
 }
 
@@ -353,12 +353,12 @@ func denyReason(evals []gate.Evaluation) string {
 // says so rather than implying an approval that will never appear.
 func askReason(evals []gate.Evaluation, platform hookshot.Platform) string {
 	var b strings.Builder
-	b.WriteString("phantompkg needs you to confirm this install:")
+	b.WriteString("slopgate needs you to confirm this install:")
 	writeEvalBullets(&b, evals)
 	if !platformPromptsOnAsk(platform) {
 		b.WriteString("\n(Your agent can't show an approval prompt, so this is blocked instead of asked — review the package(s) and re-run, or set policy=permissive to allow review-tier installs.)")
 	}
-	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
+	b.WriteString("\nRun `slopgate check <name>` for the full evidence report.")
 	return b.String()
 }
 
@@ -392,18 +392,18 @@ func joinRefs(specs []parse.Spec) string {
 }
 
 func missingPkgxrayMessage(bin string) string {
-	return "phantompkg: required dependency `" + bin + "` is not on PATH — cannot vet this install.\n" +
-		"Install it with `npm i -g pkgxray` (or set PkgxrayBin / PHANTOMPKG_CONFIG to its path), then retry.\n" +
-		"This install is denied rather than allowed unchecked. Set PHANTOMPKG_DISABLE=1 to bypass phantompkg entirely."
+	return "slopgate: required dependency `" + bin + "` is not on PATH — cannot vet this install.\n" +
+		"Install it with `npm i -g pkgxray` (or set PkgxrayBin / SLOPGATE_CONFIG to its path), then retry.\n" +
+		"This install is denied rather than allowed unchecked. Set SLOPGATE_DISABLE=1 to bypass slopgate entirely."
 }
 
 // --- config loading ----------------------------------------------------------
 
 func loadConfig() appConfig {
-	path := os.Getenv("PHANTOMPKG_CONFIG")
+	path := os.Getenv("SLOPGATE_CONFIG")
 	if path == "" {
 		if home, err := os.UserHomeDir(); err == nil {
-			candidate := filepath.Join(home, ".config", "phantompkg", "config.json")
+			candidate := filepath.Join(home, ".config", "slopgate", "config.json")
 			if _, err := os.Stat(candidate); err == nil {
 				path = candidate
 			}
@@ -413,12 +413,12 @@ func loadConfig() appConfig {
 	if err != nil {
 		// A malformed config is loud, but must never fail OPEN: warn and fall
 		// back to the strict defaults so the gate keeps protecting.
-		fmt.Fprintf(os.Stderr, "phantompkg: ignoring invalid config %q: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "slopgate: ignoring invalid config %q: %v\n", path, err)
 		cfg = config.Default()
 	}
 	return appConfig{
 		Config:   cfg,
-		disabled: os.Getenv("PHANTOMPKG_DISABLE") == "1",
-		logDest:  os.Getenv("PHANTOMPKG_LOG"),
+		disabled: os.Getenv("SLOPGATE_DISABLE") == "1",
+		logDest:  os.Getenv("SLOPGATE_LOG"),
 	}
 }

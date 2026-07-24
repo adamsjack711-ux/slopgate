@@ -1,5 +1,5 @@
-BINARY   := phantompkg
-PKG      := ./cmd/phantompkg
+BINARY   := slopgate
+PKG      := ./cmd/slopgate
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS  := -s -w -X main.version=$(VERSION)
 PREFIX   ?= /usr/local
@@ -11,7 +11,7 @@ help: ## show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-build: ## build the phantompkg binary (needs the hookshot sibling repo)
+build: ## build the slopgate binary (needs the hookshot sibling repo)
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) $(PKG)
 
 test: ## run the test suite with the race detector

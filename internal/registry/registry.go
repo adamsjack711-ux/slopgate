@@ -1,4 +1,4 @@
-// Package registry is phantompkg's own layer: the one thing pkgxray does not
+// Package registry is slopgate's own layer: the one thing pkgxray does not
 // do. It answers two questions about an npm package name — does it exist in the
 // registry at all, and (if so) is it suspiciously new / low-download in a way
 // consistent with a hallucinated name that was just squatted.

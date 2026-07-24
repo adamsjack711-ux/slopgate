@@ -1,5 +1,5 @@
 {
-  "name": "phantompkg-cli",
+  "name": "slopgate",
   "version": "0.2.1",
   "description": "Install-gate hook that blocks slopsquatted / hallucinated npm packages before an AI coding agent installs them.",
   "keywords": [
@@ -16,16 +16,16 @@
   ],
   "license": "MIT",
   "author": "Jack Adams-Lovell",
-  "homepage": "https://github.com/adamsjack711-ux/phantompkg#readme",
+  "homepage": "https://github.com/adamsjack711-ux/slopgate#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/adamsjack711-ux/phantompkg.git"
+    "url": "git+https://github.com/adamsjack711-ux/slopgate.git"
   },
   "bugs": {
-    "url": "https://github.com/adamsjack711-ux/phantompkg/issues"
+    "url": "https://github.com/adamsjack711-ux/slopgate/issues"
   },
   "bin": {
-    "phantompkg": "bin/phantompkg.js"
+    "slopgate": "bin/slopgate.js"
   },
   "files": [
     "bin",

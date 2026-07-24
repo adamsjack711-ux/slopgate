@@ -1,4 +1,4 @@
-# STATUS — phantompkg
+# STATUS — slopgate
 
 Session deliverable snapshot. **Done vs stubbed**, honestly.
 
@@ -6,8 +6,8 @@ Session deliverable snapshot. **Done vs stubbed**, honestly.
 
 | Piece | Where | Notes |
 |---|---|---|
-| Project skeleton | `go.mod`, `internal/`, `main.go` | Module `github.com/adamsjack711-ux/phantompkg`, go 1.21. Imports hookshot via a local `replace` (fork is untagged + carries fork-only Codex support). `go build ./...` green. |
-| **Registry existence + freshness checker** (phantompkg's own layer) | `internal/registry/` | Real npm client (packument 404 = existence; `time.created` = age; downloads point API). Freshness = new **AND** low-download, both required. `Client` interface → tested with `httptest` (no network). Freshness thresholds tested incl. the 0-disables case. |
+| Project skeleton | `go.mod`, `internal/`, `main.go` | Module `github.com/adamsjack711-ux/slopgate`, go 1.21. Imports hookshot via a local `replace` (fork is untagged + carries fork-only Codex support). `go build ./...` green. |
+| **Registry existence + freshness checker** (slopgate's own layer) | `internal/registry/` | Real npm client (packument 404 = existence; `time.created` = age; downloads point API). Freshness = new **AND** low-download, both required. `Client` interface → tested with `httptest` (no network). Freshness thresholds tested incl. the 0-disables case. |
 | **pkgxray subprocess wrapper** | `internal/pkgxray/` | Shells `pkgxray guard <ref> --format json`; parses the **real** contract (top-level `decision`, `report.findings[]`, exit-code fallback). `Runner` seam → pure-Go fake in tests (no pkgxray, no shell script). **Also verified against the real local pkgxray** (`express` → safe). |
 | npm command parser (npm/npx only) | `internal/parse/` | `npm install\|i\|add`, `npm exec`, `npx` incl. `-p/--package`; scoped names, `@version`, multi-package, quoting, `&&/\|\|/;/\|` segments; skips paths/URLs/workspace specs. Tested. |
 | The combiner | `internal/gate/` | Existence → freshness → pkgxray, cheapest-first + short-circuit (pkgxray does **not** run for a non-existent name — verified). Worst-wins fold into `allow/review/block`; `nonexistent` is its own outcome. Policy matrix + `npx` review→ask hardening tested. |
@@ -33,10 +33,10 @@ exit 2 + stderr).
 - **`skipPkgxray` config flag** — existence/freshness-only mode (skips the pkgxray
   subprocess *and* its preflight). For running alongside a separate pkgxray gate
   without double-guarding installs. Tested.
-- **`PHANTOMPKG_LOG`** — opt-in evidence log (`stderr` or a file path). Hooks are
+- **`SLOPGATE_LOG`** — opt-in evidence log (`stderr` or a file path). Hooks are
   quiet by default so the JSON evidence never collides with the stderr reason
   Droid/Cascade surface to the agent on a deny.
-- **Live wiring** — installed at `~/.local/bin/phantompkg` and added to
+- **Live wiring** — installed at `~/.local/bin/slopgate` and added to
   `~/.claude/settings.json` as a 2nd `PreToolUse` Bash hook alongside `pkgxray-guard`.
 
 ## Hardening added post-review (2026-07-23)
@@ -67,7 +67,7 @@ Closing the highest-value gaps found in a critical self-review:
   handling: Claude/Cursor surface a native approval prompt; Codex/Droid/Cascade
   have no enforced `ask` path, so a review-tier `ask` is enforced as a **block**
   (Codex explicitly denies; Droid/Cascade treat any non-allow as exit 2). No
-  agent fails open. phantompkg's action→decision mapping is now a separate,
+  agent fails open. slopgate's action→decision mapping is now a separate,
   tested function (`hookDecision`, `TestHookDecisionShape`) so a future refactor
   can't turn an ask into a silent allow; the `ask` message is platform-aware
   (tells prompt-less agents the ask is enforced as a block). *Note:* Cascade has
@@ -78,7 +78,7 @@ Closing the highest-value gaps found in a critical self-review:
   fork with no ref (moving default-branch HEAD). Both now pin
   `ref: 2cc378e…` (fork `main`; core lib identical to the local
   `replace => ../hookshot`, which is 7 commits ahead only under
-  `examples/pkgxray-guard/**`, none of which phantompkg imports). Bump the SHA
+  `examples/pkgxray-guard/**`, none of which slopgate imports). Bump the SHA
   deliberately to move hookshot versions.
 
 ## Stubbed / deliberately deferred (clean seams left)

@@ -1,5 +1,5 @@
-// Package config loads phantompkg's JSON configuration: the freshness/download
-// thresholds owned by phantompkg, and the policy that maps a REVIEW verdict to
+// Package config loads slopgate's JSON configuration: the freshness/download
+// thresholds owned by slopgate, and the policy that maps a REVIEW verdict to
 // a hook action. Zero config (no file) means the strictest useful defaults.
 package config
 
@@ -34,7 +34,7 @@ const (
 	DefaultPkgxrayBin         = "pkgxray"
 )
 
-// Config is the parsed phantompkg configuration.
+// Config is the parsed slopgate configuration.
 type Config struct {
 	// FreshnessAgeDays: a package whose earliest publish (npm time.created) is
 	// younger than this many days is freshness-eligible. Set to 0 to disable
@@ -53,11 +53,11 @@ type Config struct {
 	// PkgxrayBin is the pkgxray executable name or path (default "pkgxray").
 	PkgxrayBin string `json:"pkgxrayBin"`
 
-	// SkipPkgxray, when true, makes phantompkg run ONLY its own existence +
+	// SkipPkgxray, when true, makes slopgate run ONLY its own existence +
 	// freshness checks and skip the `pkgxray guard` subprocess entirely (and the
 	// pkgxray preflight with it). Use this when a separate pkgxray gate — e.g.
 	// the pkgxray-guard hook — already runs, so npm installs aren't guarded
-	// twice. Default false (phantompkg runs the full gate, including pkgxray).
+	// twice. Default false (slopgate runs the full gate, including pkgxray).
 	SkipPkgxray bool `json:"skipPkgxray"`
 }
 

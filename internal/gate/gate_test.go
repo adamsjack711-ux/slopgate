@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adamsjack711-ux/phantompkg/internal/config"
-	"github.com/adamsjack711-ux/phantompkg/internal/parse"
-	"github.com/adamsjack711-ux/phantompkg/internal/pkgxray"
-	"github.com/adamsjack711-ux/phantompkg/internal/registry"
+	"github.com/adamsjack711-ux/slopgate/internal/config"
+	"github.com/adamsjack711-ux/slopgate/internal/parse"
+	"github.com/adamsjack711-ux/slopgate/internal/pkgxray"
+	"github.com/adamsjack711-ux/slopgate/internal/registry"
 )
 
 // fakeClient is a registry.Client stub.
