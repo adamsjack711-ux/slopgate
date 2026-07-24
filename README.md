@@ -25,7 +25,7 @@ slopgate is a single pure-Go binary.
 
 ```bash
 # npm — ships prebuilt binaries for darwin/linux on arm64/amd64, no toolchain
-npm install -g slopgate
+npm install -g slopgate-cli
 
 # from source (needs Go 1.21+ and the hookshot sibling repo checked out beside it)
 git clone https://github.com/adamsjack711-ux/slopgate

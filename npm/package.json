@@ -1,6 +1,6 @@
 {
-  "name": "slopgate",
-  "version": "0.2.1",
+  "name": "slopgate-cli",
+  "version": "0.2.2",
   "description": "Install-gate hook that blocks slopsquatted / hallucinated npm packages before an AI coding agent installs them.",
   "keywords": [
     "npm",
