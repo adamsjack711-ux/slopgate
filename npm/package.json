@@ -1,0 +1,43 @@
+{
+  "name": "phantompkg-cli",
+  "version": "0.2.1",
+  "description": "Install-gate hook that blocks slopsquatted / hallucinated npm packages before an AI coding agent installs them.",
+  "keywords": [
+    "npm",
+    "supply-chain",
+    "security",
+    "slopsquatting",
+    "hallucination",
+    "ai-agents",
+    "hook",
+    "pkgxray",
+    "guardrail",
+    "cli"
+  ],
+  "license": "MIT",
+  "author": "Jack Adams-Lovell",
+  "homepage": "https://github.com/adamsjack711-ux/phantompkg#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adamsjack711-ux/phantompkg.git"
+  },
+  "bugs": {
+    "url": "https://github.com/adamsjack711-ux/phantompkg/issues"
+  },
+  "bin": {
+    "phantompkg": "bin/phantompkg.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=16"
+  },
+  "scripts": {
+    "build": "./build.sh"
+  }
+}

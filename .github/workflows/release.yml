@@ -57,7 +57,7 @@ jobs:
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
               go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "dist/$name/phantompkg" .
+              -o "dist/$name/phantompkg" ./cmd/phantompkg
             cp README.md config.example.json "dist/$name/"
             tar -C dist -czf "dist/${name}.tar.gz" "$name"
           done
