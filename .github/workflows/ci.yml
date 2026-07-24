@@ -26,6 +26,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: adamsjack711-ux/hookshot
+          # Pinned to a specific commit so this supply-chain tool's own build is
+          # reproducible and can't shift under an unpinned default-branch HEAD.
+          # This SHA is the fork's main and matches the hookshot the local
+          # `replace => ../hookshot` is developed against (core lib identical).
+          # Bump deliberately when intentionally moving to a newer hookshot.
+          ref: 2cc378ee29e7b20331a2ad5b5674df19d13987d6
           path: hookshot
 
       - name: Set up Go

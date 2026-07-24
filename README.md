@@ -125,13 +125,19 @@ Environment:
 One binary, one `OnBeforeExecution` handler, five agents — each with its own hook
 command name. All verified against a hallucinated install:
 
-| Agent | Hook command | Deny surfaces as |
-|---|---|---|
-| Claude Code | `claude-pre-tool-use` | `permissionDecision: deny` (stdout JSON) |
-| OpenAI Codex | `codex-pre-tool-use` | `permissionDecision: deny` (ask→deny fail-closed) |
-| Cursor | `cursor-before-shell` | `permission: deny` (stdout JSON) |
-| Factory Droid | `droid-pre-tool-use` | exit 2 + stderr reason |
-| Windsurf Cascade | `cascade-pre-run-command` | exit 2 + stderr reason |
+| Agent | Hook command | `block` / `deny` surfaces as | `review` (ask) surfaces as |
+|---|---|---|---|
+| Claude Code | `claude-pre-tool-use` | `permissionDecision: deny` (stdout JSON) | approval prompt |
+| OpenAI Codex | `codex-pre-tool-use` | `permissionDecision: deny` | **blocked** (Codex doesn't enforce `ask`) |
+| Cursor | `cursor-before-shell` | `permission: deny` (stdout JSON) | approval prompt |
+| Factory Droid | `droid-pre-tool-use` | exit 2 + stderr reason | **blocked** (no `ask` path) |
+| Windsurf Cascade | `cascade-pre-run-command` | exit 2 + stderr reason | **blocked** (`ask` not wired) |
+
+**An `ask` never fails open.** On agents without an approval prompt
+(Codex/Droid/Cascade), hookshot enforces a review-tier `ask` as a hard block —
+so under `balanced` policy those agents behave like `strict` for the review tier
+(safe, just no prompt). phantompkg's deny/ask/allow → hook-decision mapping is
+pinned by a test so a review can never silently become an allow.
 
 ## Scope
 

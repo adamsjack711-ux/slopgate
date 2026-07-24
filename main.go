@@ -107,16 +107,15 @@ func main() {
 		if !app.SkipPkgxray && !pkgxray.Available(app.PkgxrayBin) {
 			return hookshot.DenyExecution(missingPkgxrayMessage(app.PkgxrayBin))
 		}
-		return decideHook(app, specs)
+		return decideHook(app, ctx.Platform, specs)
 	})
 
 	hookshot.RunCommand()
 }
 
-// decideHook evaluates every spec, writes the full JSON evidence to stderr for
-// the record (stdout is hookshot's protocol channel), and returns the folded
-// hook decision.
-func decideHook(app appConfig, specs []parse.Spec) hookshot.ExecutionDecision {
+// decideHook evaluates every spec, logs the full JSON evidence (opt-in), and
+// returns the folded hook decision.
+func decideHook(app appConfig, platform hookshot.Platform, specs []parse.Spec) hookshot.ExecutionDecision {
 	evals := evaluate(app, specs)
 	action := gate.WorstAction(app.Policy, evals)
 
@@ -125,13 +124,38 @@ func decideHook(app appConfig, specs []parse.Spec) hookshot.ExecutionDecision {
 	// stderr that Droid/Cascade surface to the agent on a deny.
 	logEvidence(app.logDest, buildReport("", evals, app.Policy))
 
+	return hookDecision(action,
+		denyReason(evals),
+		askReason(evals, platform),
+		allowReason(app, specs))
+}
+
+// hookDecision maps a gate action to hookshot's unified decision. It is kept
+// separate and total so the FAIL-CLOSED contract is unit-tested: an ask and a
+// deny are BOTH Allow=false (an ask only adds the confirm flag), so an agent
+// with no approval prompt (Codex/Droid/Cascade) treats an ask as a block, never
+// a silent allow. Verified end-to-end against hookshot's per-agent handling in
+// OnBeforeExecution; see TestHookDecisionShape.
+func hookDecision(action gate.Action, denyMsg, askMsg, allowMsg string) hookshot.ExecutionDecision {
 	switch action {
 	case gate.ActionDeny:
-		return hookshot.DenyExecution(renderReason(evals))
+		return hookshot.DenyExecution(denyMsg)
 	case gate.ActionAsk:
-		return hookshot.AskExecution(renderReason(evals))
+		return hookshot.AskExecution(askMsg)
 	default:
-		return hookshot.AllowExecutionWithReason(allowReason(app, specs))
+		return hookshot.AllowExecutionWithReason(allowMsg)
+	}
+}
+
+// platformPromptsOnAsk reports whether an agent surfaces an ask as an approval
+// prompt. Claude and Cursor do; Codex, Droid, and Cascade have no enforced ask
+// path in hookshot, so an ask is enforced there as a block (fail-closed).
+func platformPromptsOnAsk(p hookshot.Platform) bool {
+	switch p {
+	case hookshot.PlatformClaude, hookshot.PlatformCursor:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -313,11 +337,34 @@ func logEvidence(dest string, report Report) {
 	}
 }
 
-// renderReason is the human-readable message carried back to the agent on a
-// deny/ask. The machine-readable evidence goes to stderr / the check report.
-func renderReason(evals []gate.Evaluation) string {
+// denyReason is the message carried back to the agent when an install is
+// blocked. The machine-readable evidence goes to the log sink / check report.
+func denyReason(evals []gate.Evaluation) string {
 	var b strings.Builder
 	b.WriteString("phantompkg stopped this install:")
+	writeEvalBullets(&b, evals)
+	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
+	return b.String()
+}
+
+// askReason is the message for a review-tier install (balanced policy). On
+// Claude/Cursor this surfaces as an approval prompt; on agents that can't prompt
+// (Codex/Droid/Cascade) hookshot enforces the ask as a block, so the message
+// says so rather than implying an approval that will never appear.
+func askReason(evals []gate.Evaluation, platform hookshot.Platform) string {
+	var b strings.Builder
+	b.WriteString("phantompkg needs you to confirm this install:")
+	writeEvalBullets(&b, evals)
+	if !platformPromptsOnAsk(platform) {
+		b.WriteString("\n(Your agent can't show an approval prompt, so this is blocked instead of asked — review the package(s) and re-run, or set policy=permissive to allow review-tier installs.)")
+	}
+	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
+	return b.String()
+}
+
+// writeEvalBullets appends one bullet per non-allowed evaluation, with its
+// verdict, the check that decided it, and the cited reasons.
+func writeEvalBullets(b *strings.Builder, evals []gate.Evaluation) {
 	for _, ev := range evals {
 		if ev.Status == gate.StatusAllow {
 			continue
@@ -334,8 +381,6 @@ func renderReason(evals []gate.Evaluation) string {
 			b.WriteString(r)
 		}
 	}
-	b.WriteString("\nRun `phantompkg check <name>` for the full evidence report.")
-	return b.String()
 }
 
 func joinRefs(specs []parse.Spec) string {

@@ -61,6 +61,26 @@ Closing the highest-value gaps found in a critical self-review:
 - **Bounded concurrency** — `evaluate` fans specs out (cap 8), order-preserving;
   a manifest that expands to many deps no longer runs serially.
 
+## Second-tier review items (2026-07-23)
+
+- **`ask` degradation verified fail-closed (#6).** Traced hookshot's per-agent
+  handling: Claude/Cursor surface a native approval prompt; Codex/Droid/Cascade
+  have no enforced `ask` path, so a review-tier `ask` is enforced as a **block**
+  (Codex explicitly denies; Droid/Cascade treat any non-allow as exit 2). No
+  agent fails open. phantompkg's action→decision mapping is now a separate,
+  tested function (`hookDecision`, `TestHookDecisionShape`) so a future refactor
+  can't turn an ask into a silent allow; the `ask` message is platform-aware
+  (tells prompt-less agents the ask is enforced as a block). *Note:* Cascade has
+  a native `AskCommand` helper hookshot doesn't wire through — a fail-closed
+  miss, upstream in the hookshot fork (left alone; changing the fork needs a
+  sign-off).
+- **Reproducible build — hookshot pinned (#7).** CI + release checked out the
+  fork with no ref (moving default-branch HEAD). Both now pin
+  `ref: 2cc378e…` (fork `main`; core lib identical to the local
+  `replace => ../hookshot`, which is 7 commits ahead only under
+  `examples/pkgxray-guard/**`, none of which phantompkg imports). Bump the SHA
+  deliberately to move hookshot versions.
+
 ## Stubbed / deliberately deferred (clean seams left)
 
 - **Session memoization** — no cross-invocation verdict cache yet; each hook

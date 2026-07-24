@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/CorridorSecurity/hookshot"
+	"github.com/adamsjack711-ux/phantompkg/internal/gate"
 	"github.com/adamsjack711-ux/phantompkg/internal/parse"
 )
 
@@ -62,5 +65,46 @@ func TestExpandManifestsPassesNamedSpecsThrough(t *testing.T) {
 	want := []string{"npm:express", "npm:left-pad"} // deduped by ref
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("expandManifests dedupe = %v, want %v", got, want)
+	}
+}
+
+func TestHookDecisionShape(t *testing.T) {
+	// The fail-closed contract: an ask and a deny are BOTH Allow=false, so an
+	// agent with no approval prompt treats an ask as a block, never a silent
+	// allow. This is what keeps balanced policy safe on Codex/Droid/Cascade.
+	deny := hookDecision(gate.ActionDeny, "d", "a", "ok")
+	if deny.Allow || deny.Ask {
+		t.Fatalf("deny = %+v, want {Allow:false, Ask:false}", deny)
+	}
+	ask := hookDecision(gate.ActionAsk, "d", "a", "ok")
+	if ask.Allow || !ask.Ask {
+		t.Fatalf("ask = %+v, want {Allow:false, Ask:true}", ask)
+	}
+	allow := hookDecision(gate.ActionAllow, "d", "a", "ok")
+	if !allow.Allow {
+		t.Fatalf("allow = %+v, want Allow:true", allow)
+	}
+	if deny.Reason != "d" || ask.Reason != "a" || allow.Reason != "ok" {
+		t.Fatalf("reasons not carried through: %q %q %q", deny.Reason, ask.Reason, allow.Reason)
+	}
+}
+
+func TestAskReasonNotesBlockOnPromptlessAgents(t *testing.T) {
+	evals := []gate.Evaluation{{
+		Spec:      parse.Spec{Ref: "npm:x"},
+		Status:    gate.StatusReview,
+		DecidedBy: "freshness",
+	}}
+	// Claude/Cursor prompt natively — no "blocked" note.
+	for _, p := range []hookshot.Platform{hookshot.PlatformClaude, hookshot.PlatformCursor} {
+		if s := askReason(evals, p); strings.Contains(s, "blocked instead") {
+			t.Errorf("%s ask reason should not carry the blocked note: %q", p, s)
+		}
+	}
+	// Codex/Droid/Cascade can't prompt — the ask is enforced as a block, so say so.
+	for _, p := range []hookshot.Platform{hookshot.PlatformCodex, hookshot.PlatformDroid, hookshot.PlatformCascade} {
+		if s := askReason(evals, p); !strings.Contains(s, "blocked instead") {
+			t.Errorf("%s ask reason should note it's blocked: %q", p, s)
+		}
 	}
 }
