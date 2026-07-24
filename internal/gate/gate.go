@@ -14,6 +14,7 @@ import (
 	"github.com/adamsjack711-ux/slopgate/internal/parse"
 	"github.com/adamsjack711-ux/slopgate/internal/pkgxray"
 	"github.com/adamsjack711-ux/slopgate/internal/registry"
+	"github.com/adamsjack711-ux/slopgate/internal/typosquat"
 )
 
 // Status is the final verdict for one package. allow/review/block are pkgxray's
@@ -42,9 +43,10 @@ const (
 type Evaluation struct {
 	Spec      parse.Spec          `json:"spec"`
 	Status    Status              `json:"status"`
-	DecidedBy string              `json:"decidedBy"` // "existence" | "freshness" | "pkgxray"
+	DecidedBy string              `json:"decidedBy"` // "existence" | "freshness" | "typosquat" | "pkgxray"
 	Existence *registry.Meta      `json:"existence,omitempty"`
 	Freshness *registry.Freshness `json:"freshness,omitempty"`
+	Typosquat *typosquat.Result   `json:"typosquat,omitempty"`
 	Pkgxray   *pkgxray.Result     `json:"pkgxray,omitempty"`
 	Reasons   []string            `json:"reasons,omitempty"`
 }
@@ -58,6 +60,8 @@ type Gate struct {
 	// SkipPkgxray runs only existence + freshness and never invokes the pkgxray
 	// guard subprocess (for when a separate pkgxray gate already runs).
 	SkipPkgxray bool
+	// TyposquatCheck enables the name-similarity check against popular packages.
+	TyposquatCheck bool
 	// Now is injected for deterministic tests; defaults to time.Now.
 	Now func() time.Time
 }
@@ -104,25 +108,33 @@ func (g Gate) Evaluate(ctx context.Context, spec parse.Spec) Evaluation {
 		// 2. Freshness — REVIEW-eligible on its own.
 		f := registry.AssessFreshness(meta, g.AgeDays, g.MinDownloads, now())
 		ev.Freshness = &f
+		// 2b. Typosquat — is the (existing) name a near-miss of a popular one?
+		// Also REVIEW-eligible on its own. Name-only, so no extra network cost.
+		if g.TyposquatCheck {
+			ts := typosquat.Assess(spec.Name, meta.WeeklyDownloads, meta.DownloadsKnown)
+			ev.Typosquat = &ts
+		}
 	}
 
 	// 3. pkgxray guard — unless configured to defer supply-chain analysis to a
-	// separate pkgxray gate. In skip mode the verdict rests on existence +
-	// freshness alone: nonexistent already returned above, so this is
-	// freshness-eligible => review, otherwise allow — EXCEPT when the registry
-	// lookup errored, where "allow" would fail open (no pkgxray to catch it), so
-	// an unconfirmed package is held at REVIEW.
+	// separate pkgxray gate. In skip mode the verdict rests on slopgate's own
+	// signals: nonexistent already returned above, so a freshness/typosquat hit
+	// is review, otherwise allow — EXCEPT when the registry lookup errored, where
+	// "allow" would fail open (no pkgxray to catch it), so an unconfirmed package
+	// is held at REVIEW.
 	if g.SkipPkgxray {
 		switch {
 		case registryErr:
 			ev.Status, ev.DecidedBy = StatusReview, "existence"
 			ev.Reasons = append(ev.Reasons,
 				"could not confirm the package against the npm registry — holding for review (fail-closed)")
-		case ev.Freshness != nil && ev.Freshness.Eligible:
-			ev.Status, ev.DecidedBy = StatusReview, "freshness"
-			ev.Reasons = append(ev.Reasons, ev.Freshness.Reasons...)
 		default:
-			ev.Status, ev.DecidedBy = StatusAllow, "freshness"
+			if elig, by, reasons := ownSignal(ev); elig {
+				ev.Status, ev.DecidedBy = StatusReview, by
+				ev.Reasons = append(ev.Reasons, reasons...)
+			} else {
+				ev.Status, ev.DecidedBy = StatusAllow, "checks"
+			}
 		}
 		return ev
 	}
@@ -136,28 +148,46 @@ func (g Gate) Evaluate(ctx context.Context, spec parse.Spec) Evaluation {
 	return ev
 }
 
-// fold combines the freshness signal and the pkgxray verdict into one Status.
-// A pkgxray Unknown (couldn't run/parse) maps to REVIEW so we stay inside the
-// allow/review/block scheme and never fail open — the policy layer then decides
-// what REVIEW means. Freshness contributes at most REVIEW.
+// ownSignal collapses slopgate's own name/metadata signals (typosquat and
+// freshness) into a single REVIEW-eligibility, the decidedBy label to use, and
+// the reasons. Typosquat is the more specific signal, so it owns the label when
+// both fire; both sets of reasons are returned.
+func ownSignal(ev Evaluation) (eligible bool, decidedBy string, reasons []string) {
+	if ev.Typosquat != nil && ev.Typosquat.Eligible {
+		eligible, decidedBy = true, "typosquat"
+		reasons = append(reasons, ev.Typosquat.Reasons...)
+	}
+	if ev.Freshness != nil && ev.Freshness.Eligible {
+		eligible = true
+		if decidedBy == "" {
+			decidedBy = "freshness"
+		}
+		reasons = append(reasons, ev.Freshness.Reasons...)
+	}
+	return eligible, decidedBy, reasons
+}
+
+// fold combines slopgate's own signals (typosquat/freshness) with the pkgxray
+// verdict into one Status. A pkgxray Unknown (couldn't run/parse) maps to REVIEW
+// so we stay inside the allow/review/block scheme and never fail open — the
+// policy layer then decides what REVIEW means. Own signals contribute at most
+// REVIEW; pkgxray can escalate to BLOCK.
 func fold(ev Evaluation, res pkgxray.Result) (Status, string) {
 	px := statusFromPkgxray(res.Decision)
 	decidedBy := "pkgxray"
 	final := px
 
-	if ev.Freshness != nil && ev.Freshness.Eligible {
-		if rank(StatusReview) > rank(final) {
-			final = StatusReview
-			decidedBy = "freshness"
-		}
+	if elig, by, _ := ownSignal(ev); elig && rank(StatusReview) > rank(final) {
+		final = StatusReview
+		decidedBy = by
 	}
 	return final, decidedBy
 }
 
 func foldReasons(ev Evaluation, res pkgxray.Result) []string {
 	var out []string
-	if ev.Freshness != nil && ev.Freshness.Eligible {
-		out = append(out, ev.Freshness.Reasons...)
+	if _, _, reasons := ownSignal(ev); len(reasons) > 0 {
+		out = append(out, reasons...)
 	}
 	switch res.Decision {
 	case pkgxray.Block, pkgxray.Review:

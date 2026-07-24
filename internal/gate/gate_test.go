@@ -276,6 +276,53 @@ func TestSkipModeRegistryErrorHoldsForReview(t *testing.T) {
 	}
 }
 
+func TestTyposquatMakesReview(t *testing.T) {
+	// "lodahs" exists, is old (freshness not eligible) and low-download, so the
+	// typosquat signal is what lifts it to review — in isolation.
+	oldLowDl := registry.Meta{
+		Exists:    true,
+		CreatedAt: time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC),
+		// old, but few downloads → typosquat's own download filter doesn't clear it
+		WeeklyDownloads: 3, DownloadsKnown: true,
+	}
+
+	// pkgxray mode: pkgxray says safe, typosquat lifts it to review.
+	g := newGate(&fakeClient{meta: oldLowDl}, &fakeRunner{stdout: safeJSON, exitCode: 0})
+	g.TyposquatCheck = true
+	ev := g.Evaluate(context.Background(), spec("lodahs", false))
+	if ev.Status != StatusReview || ev.DecidedBy != "typosquat" {
+		t.Fatalf("typosquat = %s via %s, want review via typosquat", ev.Status, ev.DecidedBy)
+	}
+	if ev.Typosquat == nil || ev.Typosquat.Nearest != "lodash" {
+		t.Fatalf("typosquat evidence = %+v, want nearest lodash", ev.Typosquat)
+	}
+
+	// skip mode: same verdict, without pkgxray.
+	g2 := newGate(&fakeClient{meta: oldLowDl}, &fakeRunner{stdout: safeJSON, exitCode: 0})
+	g2.TyposquatCheck = true
+	g2.SkipPkgxray = true
+	ev2 := g2.Evaluate(context.Background(), spec("lodahs", false))
+	if ev2.Status != StatusReview || ev2.DecidedBy != "typosquat" {
+		t.Fatalf("skip-mode typosquat = %s via %s, want review via typosquat", ev2.Status, ev2.DecidedBy)
+	}
+}
+
+func TestTyposquatDisabledIsInert(t *testing.T) {
+	// With the check off (the newGate default), a near-miss name isn't flagged.
+	client := &fakeClient{meta: registry.Meta{
+		Exists: true, CreatedAt: time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC),
+		WeeklyDownloads: 3, DownloadsKnown: true,
+	}}
+	ev := newGate(client, &fakeRunner{stdout: safeJSON, exitCode: 0}).
+		Evaluate(context.Background(), spec("lodahs", false))
+	if ev.Status != StatusAllow {
+		t.Fatalf("typosquat disabled → %s, want allow", ev.Status)
+	}
+	if ev.Typosquat != nil {
+		t.Fatal("no typosquat evidence should be produced when the check is off")
+	}
+}
+
 func spec(name string, runner bool) parse.Spec {
 	return parse.Spec{Name: name, Ref: "npm:" + name, Raw: name, Runner: runner}
 }

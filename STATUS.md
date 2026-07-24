@@ -90,8 +90,22 @@ Closing the highest-value gaps found in a critical self-review:
   addition in `parse.parseSegment`. **PyPI/pip** entirely out of scope for v1.
 - **Manifest reading is direct-deps only** — the lockfile's transitive closure
   isn't scanned (a hallucinated package is a *direct* dep the agent controls).
-- **Explicitly out of scope (per spec):** cross-registry confusion, fuzzy
-  typosquat name-similarity, review of agent-written code.
+- **Explicitly out of scope (per spec):** cross-registry confusion, review of
+  agent-written code.
+
+## v0.3.0 — typosquat name-similarity check
+
+- `internal/typosquat` — flags an EXISTING package whose name is a near-miss of
+  a popular one (optimal-string-alignment / Damerau edit distance incl.
+  transpositions), against an **embedded rank-ordered corpus** of the top 2000
+  unscoped npm packages (from npm-high-impact; regenerate `popular.txt` to
+  refresh). Review-tier, folded like freshness. Offline — no extra network.
+- Precision guards: a package that IS popular is never flagged; one with real
+  download traffic (≥5000/wk known) is treated as established; short (<4) and
+  scoped names skipped; distance ≤1 (≤2 for names ≥8 chars).
+- Config `typosquatCheck` (default **true**). Verified live: `reactt`→review
+  (~react d=1), `lodahs`/`momnet`/`axioss`/`requst` caught; `express` and
+  established near-misses (`expres`, 6135 dl/wk) correctly NOT flagged.
 
 ## Decisions worth knowing
 

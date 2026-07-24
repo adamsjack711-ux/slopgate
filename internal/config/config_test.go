@@ -45,9 +45,24 @@ func TestLoadFullConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	want := Config{FreshnessAgeDays: 14, MinWeeklyDownloads: 50, Policy: Strict, PkgxrayBin: "/opt/pkgxray"}
+	// typosquatCheck is omitted → keeps its default (true).
+	want := Config{FreshnessAgeDays: 14, MinWeeklyDownloads: 50, Policy: Strict, PkgxrayBin: "/opt/pkgxray", TyposquatCheck: true}
 	if cfg != want {
 		t.Fatalf("cfg = %+v, want %+v", cfg, want)
+	}
+}
+
+func TestTyposquatCheckDefaultsOnAndCanDisable(t *testing.T) {
+	if !Default().TyposquatCheck {
+		t.Fatal("typosquatCheck should default on")
+	}
+	// Omitted → default true.
+	if cfg, _ := Load(writeTemp(t, `{}`)); !cfg.TyposquatCheck {
+		t.Fatal("omitted typosquatCheck should stay true")
+	}
+	// Explicit false → disabled.
+	if cfg, _ := Load(writeTemp(t, `{"typosquatCheck": false}`)); cfg.TyposquatCheck {
+		t.Fatal("typosquatCheck:false should disable it")
 	}
 }
 

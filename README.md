@@ -48,7 +48,7 @@ Wire it into Claude Code (`settings.json`; the same binary serves the other agen
 
 ## How a command is judged
 
-For each npm package a command would fetch, three checks run cheapest-first,
+For each npm package a command would fetch, the checks run cheapest-first,
 short-circuiting where they can:
 
 1. **Existence** — `GET registry.npmjs.org/<name>`. A 404 is a hard stop: the
@@ -56,7 +56,11 @@ short-circuiting where they can:
    a verdict, and it always denies.
 2. **Freshness** — package first-published < `freshnessAgeDays` **and** weekly
    downloads < `minWeeklyDownloads`. Eligible on its own → at least `review`.
-3. **pkgxray guard** — `pkgxray guard npm:<name>@<version> --format json`, parsed
+3. **Typosquat** — the (existing) name is a near-miss of a popular package
+   (`lodahs`→`lodash`, `reactt`→`react`), by edit distance against an embedded
+   corpus of the top npm packages. Established/popular packages are exempt.
+   Eligible on its own → at least `review`. (Offline; no extra network.)
+4. **pkgxray guard** — `pkgxray guard npm:<name>@<version> --format json`, parsed
    for its `decision` and cited `report.findings`.
 
 The results fold into one verdict using pkgxray's scheme — `allow` / `review` /
@@ -119,6 +123,7 @@ rejected so a typo is caught. See `config.example.json`.
 | `policy` | `balanced` | `strict` \| `balanced` \| `permissive` (how `review` maps to an action) |
 | `pkgxrayBin` | `pkgxray` | path/name of the pkgxray executable |
 | `skipPkgxray` | `false` | run existence + freshness only; skip the pkgxray subprocess (and its preflight) |
+| `typosquatCheck` | `true` | flag names that are near-misses of popular packages; set `false` to disable |
 
 `skipPkgxray: true` turns slopgate into a pure existence/freshness pre-check —
 use it when a separate pkgxray gate (e.g. the `pkgxray-guard` hook) already runs,
@@ -178,6 +183,19 @@ It reads only direct deps — a hallucinated package is one the agent *wrote*, n
 a transitive it doesn't control — and skips non-registry sources so a `git:` or
 `file:` dependency is never false-denied.
 
+### Typosquatting is name-distance, guarded against false positives
+
+A typosquat is the inverse of a hallucination: the package *does* exist, but its
+name is a near-miss of a popular one (`lodahs` for `lodash`) registered to catch
+a fat-fingered or mis-recalled install. slopgate measures optimal-string-
+alignment (edit) distance — including adjacent transpositions, a classic slip —
+against an **embedded, rank-ordered corpus of the top npm packages**, so it works
+offline. Three guards keep it precise: a package that *is* itself popular is
+never flagged; one with real download traffic is treated as established, not a
+squat; and short names are skipped (too many distance-1 collisions). It's
+review-tier, not an auto-block, because edit distance is a heuristic — the human
+gets the final call.
+
 ### It shells out to pkgxray — it never reimplements it
 
 OSV lookups, static heuristics, and prompt-injection detection live in pkgxray
@@ -215,10 +233,9 @@ bash demo/record.sh
 
 ## Scope
 
-v1 is the **hallucination gate** for **npm/npx only**. Deliberately out of scope
-(clean extension seams left where natural): PyPI/pip, pnpm/yarn/bun clients,
-cross-registry confusion checks, fuzzy typosquat name-similarity, and any review
-of agent-written code.
+The gate covers **npm/npx only**. Deliberately out of scope (clean extension
+seams left where natural): PyPI/pip, pnpm/yarn/bun clients, cross-registry
+confusion checks, and any review of agent-written code.
 
 ## License
 

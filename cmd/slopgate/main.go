@@ -177,11 +177,12 @@ const maxParallelEvals = 8
 // evaluate runs the gate over every spec, concurrently but order-preserving.
 func evaluate(app appConfig, specs []parse.Spec) []gate.Evaluation {
 	g := gate.Gate{
-		Registry:     registry.New(),
-		Guard:        pkgxray.Guard{Bin: app.PkgxrayBin, Timeout: 60 * time.Second},
-		AgeDays:      app.FreshnessAgeDays,
-		MinDownloads: app.MinWeeklyDownloads,
-		SkipPkgxray:  app.SkipPkgxray,
+		Registry:       registry.New(),
+		Guard:          pkgxray.Guard{Bin: app.PkgxrayBin, Timeout: 60 * time.Second},
+		AgeDays:        app.FreshnessAgeDays,
+		MinDownloads:   app.MinWeeklyDownloads,
+		SkipPkgxray:    app.SkipPkgxray,
+		TyposquatCheck: app.TyposquatCheck,
 	}
 	ctx := context.Background()
 	evals := make([]gate.Evaluation, len(specs))

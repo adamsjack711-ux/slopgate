@@ -6,7 +6,7 @@ Output demo/slopgate.gif
 Set Shell "bash"
 Set FontSize 18
 Set Width 1200
-Set Height 800
+Set Height 840
 Set Padding 24
 Set Theme "Catppuccin Mocha"
 
@@ -18,18 +18,18 @@ Type "clear" Enter
 Show
 
 Type "# slopgate sits in front of your AI agent's npm installs." Sleep 500ms Enter
-Sleep 1s
+Sleep 900ms
 
-Type "# a real package passes:" Sleep 400ms Enter
-Type "slopgate check express >/dev/null && echo '  OK  express — real, allowed'" Sleep 500ms Enter
-Sleep 2.2s
-
-Type "" Enter
-Type "# a hallucinated one — the kind an LLM invents — is stopped cold:" Sleep 400ms Enter
-Type "slopgate check gpt-commit-assistant" Sleep 500ms Enter
-Sleep 4s
+Type "# a real package passes:" Sleep 300ms Enter
+Type "slopgate check express >/dev/null && echo '  OK  express — real, allowed'" Sleep 400ms Enter
+Sleep 1.8s
 
 Type "" Enter
-Type "# even hidden in package.json, a bare install is vetted dep-by-dep:" Sleep 400ms Enter
-Type "slopgate check 'npm install' >/dev/null; echo '  BLOCKED  package.json names a package that does not exist'" Sleep 500ms Enter
-Sleep 4s
+Type "# a hallucinated name — the kind an LLM invents — is stopped:" Sleep 300ms Enter
+Type "slopgate check gpt-commit-assistant >/dev/null; echo '  BLOCKED  gpt-commit-assistant — no such package'" Sleep 400ms Enter
+Sleep 2s
+
+Type "" Enter
+Type "# and a typosquat — one keystroke from a popular package — is caught:" Sleep 300ms Enter
+Type "slopgate check reactt" Sleep 400ms Enter
+Sleep 4.5s

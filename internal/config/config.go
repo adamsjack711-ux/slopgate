@@ -32,6 +32,7 @@ const (
 	DefaultMinWeeklyDownloads = 100
 	DefaultPolicy             = Balanced
 	DefaultPkgxrayBin         = "pkgxray"
+	DefaultTyposquatCheck     = true
 )
 
 // Config is the parsed slopgate configuration.
@@ -59,6 +60,12 @@ type Config struct {
 	// the pkgxray-guard hook — already runs, so npm installs aren't guarded
 	// twice. Default false (slopgate runs the full gate, including pkgxray).
 	SkipPkgxray bool `json:"skipPkgxray"`
+
+	// TyposquatCheck enables the name-similarity check: an existing package whose
+	// name is a near-miss of a popular one (lodahs → lodash) is REVIEW-eligible.
+	// Name-only, no extra network cost. Default true. Set false to disable if the
+	// review prompts are noisy for your workflow.
+	TyposquatCheck bool `json:"typosquatCheck"`
 }
 
 // Default returns a Config populated entirely from the built-in defaults.
@@ -68,6 +75,7 @@ func Default() Config {
 		MinWeeklyDownloads: DefaultMinWeeklyDownloads,
 		Policy:             DefaultPolicy,
 		PkgxrayBin:         DefaultPkgxrayBin,
+		TyposquatCheck:     DefaultTyposquatCheck,
 	}
 }
 
