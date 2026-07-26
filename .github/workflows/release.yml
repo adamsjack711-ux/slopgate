@@ -19,12 +19,12 @@ jobs:
       # Same side-by-side layout as CI so the relative
       # `replace => ../hookshot` in go.mod resolves on the runner.
       - name: Check out slopgate
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: slopgate
 
       - name: Check out hookshot fork (replace target)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: adamsjack711-ux/hookshot
           # Pinned for a reproducible release build — released binaries are built
@@ -34,7 +34,7 @@ jobs:
           path: hookshot
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: slopgate/go.mod
           cache-dependency-path: slopgate/go.sum
