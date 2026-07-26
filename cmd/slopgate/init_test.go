@@ -251,19 +251,61 @@ func TestRenderSnippetMatchesMerge(t *testing.T) {
 
 func TestIsSlopgateCmd(t *testing.T) {
 	cases := []struct {
+		name         string
 		cmd, hookCmd string
 		want         bool
 	}{
-		{"/bin/slopgate claude-pre-tool-use", "claude-pre-tool-use", true},
-		{`"/My Apps/slopgate" claude-pre-tool-use`, "claude-pre-tool-use", true},
-		{"/opt/pkgxray-guard claude-pre-tool-use", "claude-pre-tool-use", false}, // not slopgate
-		{"/bin/slopgate cursor-before-shell", "claude-pre-tool-use", false},      // wrong hook name
-		{"", "claude-pre-tool-use", false},
-		{"/bin/slopgate", "claude-pre-tool-use", false}, // no hook arg
+		// New marked form is PATH-INDEPENDENT: moved, renamed, or a pnpm/Nix
+		// content-addressed blob all still recognized as ours.
+		{"marked plain", "/bin/slopgate claude-pre-tool-use # slopgate-managed", "claude-pre-tool-use", true},
+		{"marked pnpm blob", "/Users/x/Library/pnpm/store/v3/files/00/deadbeef claude-pre-tool-use # slopgate-managed", "claude-pre-tool-use", true},
+		{"marked renamed", "/usr/local/bin/pkg-gate claude-pre-tool-use # slopgate-managed", "claude-pre-tool-use", true},
+		{"marked quoted-space path", `"/My Apps/slopgate" claude-pre-tool-use # slopgate-managed`, "claude-pre-tool-use", true},
+		// Legacy unmarked form — identified by the program basename.
+		{"legacy basename", "/bin/slopgate claude-pre-tool-use", "claude-pre-tool-use", true},
+		{"legacy quoted basename", `"/My Apps/slopgate" claude-pre-tool-use`, "claude-pre-tool-use", true},
+		// Foreign hooks — never ours.
+		{"foreign pkgxray", "/opt/pkgxray-guard claude-pre-tool-use", "claude-pre-tool-use", false},
+		{"foreign under slopgate dir", "/opt/slopgate-tools/scanner claude-pre-tool-use", "claude-pre-tool-use", false}, // substring, not basename
+		{"wrong hook name", "/bin/slopgate cursor-before-shell", "claude-pre-tool-use", false},
+		{"empty", "", "claude-pre-tool-use", false},
+		{"no hook arg", "/bin/slopgate", "claude-pre-tool-use", false},
+		// Legacy renamed (no marker) is indistinguishable from a third-party tool
+		// → treated as foreign (safe: appends, never rewrites someone else's hook).
+		{"legacy renamed unmarked", "/usr/local/bin/pkg-gate claude-pre-tool-use", "claude-pre-tool-use", false},
 	}
 	for _, c := range cases {
 		if got := isSlopgateCmd(c.cmd, c.hookCmd); got != c.want {
-			t.Errorf("isSlopgateCmd(%q, %q) = %v, want %v", c.cmd, c.hookCmd, got, c.want)
+			t.Errorf("%s: isSlopgateCmd(%q, %q) = %v, want %v", c.name, c.cmd, c.hookCmd, got, c.want)
+		}
+	}
+}
+
+func TestMergeIdempotentAcrossBinaryMove(t *testing.T) {
+	a := mustAgent(t, "claude")
+	root := map[string]any{}
+	// Wired the normal way (command carries the managed marker).
+	mergeInto(root, a, hookCommandString("/old/prefix/slopgate", a.hookCmd))
+
+	// The binary now resolves to a content-addressed path with no "slopgate" in
+	// it — the case that defeats any path-substring/basename identity. Re-wiring
+	// must UPDATE the existing entry, not append a second one.
+	moved := hookCommandString("/Users/x/Library/pnpm/store/v3/files/00/deadbeef", a.hookCmd)
+	if got := mergeInto(root, a, moved); got != "updated" {
+		t.Fatalf("moved-binary re-wire = %q, want updated (marker must match across paths)", got)
+	}
+	if cmds := claudeHookCommands(root, a.event); len(cmds) != 1 || cmds[0] != moved {
+		t.Fatalf("expected a single updated entry, got %v", cmds)
+	}
+}
+
+func TestFreshCommandIsSelfRecognizedRegardlessOfPath(t *testing.T) {
+	// A command built for an arbitrary (non-"slopgate") path must be recognized
+	// as ours on the next run — the core idempotency guarantee.
+	for _, hookCmd := range []string{"claude-pre-tool-use", "cursor-before-shell", "cascade-pre-run-command"} {
+		cmd := hookCommandString("/nix/store/abcd-generic-name", hookCmd)
+		if !isSlopgateCmd(cmd, hookCmd) {
+			t.Errorf("freshly built %q not recognized as slopgate's: %q", hookCmd, cmd)
 		}
 	}
 }
@@ -305,11 +347,11 @@ func TestInitHelpExitsZeroBadFlagExitsTwo(t *testing.T) {
 }
 
 func TestHookCommandStringQuotesSpaces(t *testing.T) {
-	if got := hookCommandString("/bin/slopgate", "claude-pre-tool-use"); got != "/bin/slopgate claude-pre-tool-use" {
+	if got := hookCommandString("/bin/slopgate", "claude-pre-tool-use"); got != "/bin/slopgate claude-pre-tool-use "+managedMarker {
 		t.Fatalf("got %q", got)
 	}
 	got := hookCommandString("/My Apps/slopgate", "claude-pre-tool-use")
-	if !strings.HasPrefix(got, `"/My Apps/slopgate"`) || !strings.HasSuffix(got, "claude-pre-tool-use") {
-		t.Fatalf("space path not quoted: %q", got)
+	if !strings.HasPrefix(got, `"/My Apps/slopgate" claude-pre-tool-use`) || !strings.HasSuffix(got, managedMarker) {
+		t.Fatalf("space path not quoted or marker missing: %q", got)
 	}
 }
