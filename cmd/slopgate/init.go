@@ -156,14 +156,24 @@ func expandHome(p string) string {
 	return p
 }
 
+// managedMarker is a trailing shell comment slopgate appends to every command
+// it writes. When the hook runs it is inert — a comment under the shell the
+// agents use to execute hook commands, and an unused trailing argument to
+// hookshot/main otherwise (both read only os.Args[1]). Its job is IDENTITY: a
+// later `init` recognizes its own entry by this marker instead of by the binary
+// path, so an install whose path moved, was renamed, or resolves through
+// EvalSymlinks to a content-addressed store blob (pnpm, Nix) still updates in
+// place rather than appending a duplicate.
+const managedMarker = "# slopgate-managed"
+
 // hookCommandString builds the settings "command" value: the resolved binary
 // path (quoted if it contains whitespace, so a "~/My Apps/slopgate" still runs)
-// followed by the agent's hook command name.
+// followed by the agent's hook command name and the managed marker.
 func hookCommandString(self, hookCmd string) string {
 	if strings.ContainsAny(self, " \t") {
 		self = strconv.Quote(self)
 	}
-	return self + " " + hookCmd
+	return self + " " + hookCmd + " " + managedMarker
 }
 
 // wireFile reads the agent's settings file (empty if absent), merges the
@@ -281,16 +291,47 @@ func mergeCursor(root map[string]any, a agentSpec, command string) string {
 }
 
 // isSlopgateCmd reports whether an existing settings command string is a prior
-// slopgate wiring for this agent: its last whitespace field is the agent's hook
-// command name AND the command references a slopgate binary. Requiring both
-// avoids both duplicating our own entry and clobbering an unrelated hook that
-// happens to share the event.
+// slopgate wiring for this agent. Two forms are recognized:
+//
+//   - New form: the command carries our managed marker (see managedMarker). This
+//     is PATH-INDEPENDENT, so an entry whose binary later moved, was renamed, or
+//     resolves to a content-addressed store path (pnpm/Nix) is still recognized
+//     and updated in place — never duplicated. A foreign hook can't have our
+//     marker, so it's never clobbered.
+//   - Legacy form: entries written before the marker existed. Identified by the
+//     program's BASENAME being "slopgate", so an upgrade re-run updates the old
+//     entry in place (rewriting it WITH the marker) instead of duplicating. A
+//     legacy entry whose basename isn't "slopgate" (a rename, or a resolved
+//     blob path) can't be told apart from a third-party tool, so it's treated as
+//     foreign — the safe failure (append, never rewrite someone else's hook).
+//
+// In both forms the last field of the actual command (the shell comment
+// stripped) must be exactly the agent's hook command name.
 func isSlopgateCmd(cmd, hookCmd string) bool {
-	fields := strings.Fields(cmd)
-	if len(fields) == 0 || fields[len(fields)-1] != hookCmd {
+	// Split off a trailing shell comment (where the managed marker lives) before
+	// inspecting the executable fields.
+	code := cmd
+	marked := false
+	if i := strings.IndexByte(cmd, '#'); i >= 0 {
+		marked = strings.Contains(cmd[i:], "slopgate-managed")
+		code = cmd[:i]
+	}
+	code = strings.TrimSpace(code)
+	fields := strings.Fields(code)
+	if len(fields) < 2 || fields[len(fields)-1] != hookCmd {
 		return false
 	}
-	return strings.Contains(strings.ToLower(cmd), "slopgate")
+	if marked {
+		return true // explicit slopgate marker — path-independent
+	}
+	// Legacy: identify by the program's basename. hookCommandString double-quotes
+	// a program path containing whitespace; undo that so Base sees the real path.
+	prog := strings.TrimSpace(strings.TrimSuffix(code, hookCmd))
+	if unq, err := strconv.Unquote(prog); err == nil {
+		prog = unq
+	}
+	base := filepath.Base(prog)
+	return base == "slopgate" || base == "slopgate.exe"
 }
 
 // ensureMap returns parent[key] as a map, creating and storing an empty one if

@@ -65,8 +65,13 @@ via their own hook command names — see the [Agents](#agents) table):
 ```json
 "PreToolUse": [{ "matcher": "Bash",
   "hooks": [{ "type": "command",
-    "command": "/abs/path/to/slopgate claude-pre-tool-use" }] }]
+    "command": "/abs/path/to/slopgate claude-pre-tool-use # slopgate-managed" }] }]
 ```
+
+The trailing `# slopgate-managed` is a shell comment (inert when the hook runs).
+It's how a later `slopgate init` recognizes and updates this entry in place —
+regardless of where the binary ends up — instead of adding a duplicate. Wiring
+by hand is optional; `slopgate init` adds it for you.
 
 </details>
 
