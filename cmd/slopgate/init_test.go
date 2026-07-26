@@ -324,6 +324,65 @@ func TestSelectAgents(t *testing.T) {
 	}
 }
 
+func TestMergeReconcilesStaleMatcher(t *testing.T) {
+	a := mustAgent(t, "codex") // current spec matcher: Bash|apply_patch|mcp__.*
+	// A prior slopgate entry wired under a stale, too-narrow matcher.
+	staleCmd := hookCommandString("/bin/slopgate", a.hookCmd)
+	root := map[string]any{
+		"hooks": map[string]any{
+			a.event: []any{
+				map[string]any{"matcher": "Bash", "hooks": []any{
+					map[string]any{"type": "command", "command": staleCmd},
+				}},
+			},
+		},
+	}
+	// The command is unchanged but the matcher is stale → reconciled → "updated".
+	if got := mergeInto(root, a, staleCmd); got != "updated" {
+		t.Fatalf("stale-matcher merge = %q, want updated", got)
+	}
+	block := asArray(root["hooks"].(map[string]any)[a.event])[0].(map[string]any)
+	if block["matcher"] != a.matcher {
+		t.Fatalf("matcher = %v, want %q (should widen to current spec)", block["matcher"], a.matcher)
+	}
+	// Now fully in sync → a re-run is a no-op.
+	if got := mergeInto(root, a, staleCmd); got != "unchanged" {
+		t.Fatalf("re-merge = %q, want unchanged", got)
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	// A non-tilde path passes through unchanged.
+	if got, err := expandHome("/etc/x/settings.json"); err != nil || got != "/etc/x/settings.json" {
+		t.Fatalf("absolute path: got %q, %v", got, err)
+	}
+	// With HOME set, "~" expands.
+	t.Setenv("HOME", "/home/tester")
+	got, err := expandHome("~/.claude/settings.json")
+	if err != nil || got != filepath.Join("/home/tester", ".claude/settings.json") {
+		t.Fatalf("expansion: got %q, %v", got, err)
+	}
+	// With HOME unset it errors, rather than returning a literal "~/..." path
+	// that would be created under the CWD.
+	t.Setenv("HOME", "")
+	if _, err := expandHome("~/.claude/settings.json"); err == nil {
+		t.Fatal("HOME unset must error, not return a literal ~ path")
+	}
+}
+
+func TestCodexHasEnablementNote(t *testing.T) {
+	codex := mustAgent(t, "codex")
+	if !strings.Contains(codex.note, "features].hooks") {
+		t.Fatalf("codex note should mention the hooks feature flag: %q", codex.note)
+	}
+	// Only Codex needs an out-of-file enablement step; the others carry no note.
+	for _, a := range initAgents {
+		if a.name != "codex" && a.note != "" {
+			t.Errorf("%s unexpectedly has a note: %q", a.name, a.note)
+		}
+	}
+}
+
 func TestInitHelpExitsZeroBadFlagExitsTwo(t *testing.T) {
 	// runInit builds a FlagSet with SetOutput(os.Stderr) and prints usage on
 	// -h and on a bad flag; silence that so the test output stays clean. Both
