@@ -21,6 +21,8 @@
 // Out-of-band subcommands (not hook events):
 //
 //	slopgate version                print the build version
+//	slopgate init [--agent <a>]     wire the hook into an agent's settings file
+//	                                  (--agent all, or --print for a dry-run snippet)
 //	slopgate preflight              report whether pkgxray is resolvable
 //	slopgate check <cmd | name…>    evaluate a command or bare names, print
 //	                                  full JSON evidence, exit 0=allow 2=block 3=review
@@ -74,6 +76,10 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Println("slopgate " + version)
 			os.Exit(0)
+		case "init":
+			// Wiring the hook needs no config or pkgxray — it only touches
+			// settings files, so it runs before loadConfig.
+			os.Exit(runInit(os.Args[2:]))
 		case "preflight":
 			os.Exit(runPreflight(loadConfig()))
 		case "check":

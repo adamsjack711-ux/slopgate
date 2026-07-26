@@ -36,13 +36,35 @@ cd slopgate && make install                                  # builds → /usr/l
 > `go install …@latest` isn't available yet: the build depends on a fork of hookshot via a local
 > `replace` directive, so hookshot must sit beside slopgate. That goes away once hookshot is a tagged module.
 
-Wire it into Claude Code (`settings.json`; the same binary serves the other agents via their own hook command names):
+## Wire it into your agent
+
+One command. `slopgate init` finds its **own** absolute path and merges the hook
+into the agent's settings file — no hand-pasted path to go stale, every other
+key in the file preserved, the original backed up to `*.slopgate.bak`:
+
+```bash
+slopgate init                 # Claude Code  (~/.claude/settings.json)
+slopgate init --agent codex   # OpenAI Codex (~/.codex/hooks.json)
+slopgate init --agent all     # every supported agent at once
+slopgate init --print         # print the snippet + target path, write nothing
+```
+
+Re-running is safe: it updates the path in place instead of duplicating, and
+says `unchanged` when nothing needs to move. Supported: `claude`, `codex`,
+`cursor`, `droid`, `cascade`.
+
+<details><summary>Prefer to wire it by hand?</summary>
+
+Claude Code, `~/.claude/settings.json` (the same binary serves the other agents
+via their own hook command names — see the [Agents](#agents) table):
 
 ```json
 "PreToolUse": [{ "matcher": "Bash",
   "hooks": [{ "type": "command",
     "command": "/abs/path/to/slopgate claude-pre-tool-use" }] }]
 ```
+
+</details>
 
 ---
 
@@ -102,6 +124,7 @@ many dependencies doesn't stall the install serially.
 ## CLI (out-of-band, for testing / CI)
 
 ```bash
+slopgate init --print           # show the wiring snippet without touching any file
 slopgate preflight              # is pkgxray resolvable?
 slopgate check express          # evaluate a name or command, print JSON evidence
 slopgate check 'npm i left-pad@1.3.0'
