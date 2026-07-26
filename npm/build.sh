@@ -32,9 +32,9 @@ done
 
 cp ../LICENSE .
 
-# npm renders README.md from a flat package, so rewrite the relative GIF path to
-# an absolute raw.githubusercontent URL.
-sed 's#demo/slopgate.gif#https://raw.githubusercontent.com/adamsjack711-ux/slopgate/main/demo/slopgate.gif#g' \
+# npm renders README.md from a flat package, so rewrite every relative demo GIF
+# path (slopgate.gif, init.gif, …) to an absolute raw.githubusercontent URL.
+sed -E 's#demo/([A-Za-z0-9_.-]+\.gif)#https://raw.githubusercontent.com/adamsjack711-ux/slopgate/main/demo/\1#g' \
   ../README.md > README.md
 
 echo "staged npm/ (dist/{darwin,linux}-{arm64,x64}/slopgate, README.md, LICENSE)"
