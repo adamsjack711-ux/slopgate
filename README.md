@@ -38,6 +38,10 @@ cd slopgate && make install                                  # builds → /usr/l
 
 ## Wire it into your agent
 
+<p align="center">
+  <img src="demo/init.gif" alt="slopgate init wiring the hook, then blocking a hallucinated npm install" width="820">
+</p>
+
 One command. `slopgate init` finds its **own** absolute path and merges the hook
 into the agent's settings file — no hand-pasted path to go stale, every other
 key in the file preserved, the original backed up to `*.slopgate.bak`:
