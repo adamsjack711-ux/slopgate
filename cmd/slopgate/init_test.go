@@ -282,6 +282,28 @@ func TestSelectAgents(t *testing.T) {
 	}
 }
 
+func TestInitHelpExitsZeroBadFlagExitsTwo(t *testing.T) {
+	// runInit builds a FlagSet with SetOutput(os.Stderr) and prints usage on
+	// -h and on a bad flag; silence that so the test output stays clean. Both
+	// paths return before resolveSelf/any filesystem touch, so this is hermetic.
+	orig := os.Stderr
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = devnull
+	defer func() { os.Stderr = orig; devnull.Close() }()
+
+	for _, arg := range []string{"-h", "--help"} {
+		if code := runInit([]string{arg}); code != 0 {
+			t.Errorf("runInit(%q) = %d, want 0 (help is not an error)", arg, code)
+		}
+	}
+	if code := runInit([]string{"--nonesuch"}); code != 2 {
+		t.Errorf("runInit(--nonesuch) = %d, want 2 (bad flag is a usage error)", code)
+	}
+}
+
 func TestHookCommandStringQuotesSpaces(t *testing.T) {
 	if got := hookCommandString("/bin/slopgate", "claude-pre-tool-use"); got != "/bin/slopgate claude-pre-tool-use" {
 		t.Fatalf("got %q", got)
