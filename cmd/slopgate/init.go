@@ -1,0 +1,361 @@
+package main
+
+// `slopgate init` wires the slopgate hook into an AI coding agent's settings
+// file. It resolves slopgate's OWN absolute path (os.Executable) so the hook
+// keeps working regardless of where the binary lives — no hand-pasted path to
+// go stale. The merge is idempotent (re-running updates the path in place
+// rather than duplicating), preserves every other key in the settings file,
+// backs the original up to <file>.slopgate.bak, and writes atomically.
+//
+//	slopgate init                 wire Claude Code (~/.claude/settings.json)
+//	slopgate init --agent codex   wire OpenAI Codex instead
+//	slopgate init --agent all     wire every supported agent
+//	slopgate init --print         print the paste-ready snippet; write nothing
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// shape is the settings-file layout an agent uses. Claude, Codex, and Droid
+// share the "matcher + typed hooks[]" layout; Cursor and Cascade use a flat
+// "{command}" entry keyed directly by event name.
+type shape int
+
+const (
+	shapeClaude shape = iota // hooks.<Event>[].{matcher, hooks:[{type,command}]}
+	shapeCursor              // hooks.<event>[].{command} (Cursor adds "version":1)
+)
+
+// agentSpec describes how to wire one agent. hookCmd is the canonical hookshot
+// command name (verified against hookshot's OnBeforeExecution registrations),
+// which is also how a prior slopgate entry is recognized on re-run.
+type agentSpec struct {
+	name        string // CLI key: "claude"
+	label       string // human label: "Claude Code"
+	hookCmd     string // "claude-pre-tool-use"
+	settingsRel string // "~/.claude/settings.json"
+	shape       shape
+	event       string // "PreToolUse" | "beforeShellExecution" | "pre_run_command"
+	matcher     string // claude-shape only; the tool matcher (e.g. "Bash")
+	version     int    // cursor-shape: root "version" to set (0 = omit)
+}
+
+// initAgents is the wiring table. Order is the order `--agent all` writes in.
+var initAgents = []agentSpec{
+	{"claude", "Claude Code", "claude-pre-tool-use", "~/.claude/settings.json", shapeClaude, "PreToolUse", "Bash", 0},
+	{"codex", "OpenAI Codex", "codex-pre-tool-use", "~/.codex/hooks.json", shapeClaude, "PreToolUse", "Bash|apply_patch|mcp__.*", 0},
+	{"cursor", "Cursor", "cursor-before-shell", "~/.cursor/hooks.json", shapeCursor, "beforeShellExecution", "", 1},
+	{"droid", "Factory Droid", "droid-pre-tool-use", "~/.factory/settings.json", shapeClaude, "PreToolUse", "*", 0},
+	{"cascade", "Windsurf Cascade", "cascade-pre-run-command", "~/.codeium/windsurf/hooks.json", shapeCursor, "pre_run_command", "", 0},
+}
+
+func agentByName(name string) (agentSpec, bool) {
+	for _, a := range initAgents {
+		if a.name == name {
+			return a, true
+		}
+	}
+	return agentSpec{}, false
+}
+
+// runInit parses `init` flags, resolves slopgate's own path, and wires (or
+// prints the wiring for) the selected agent(s). Returns a process exit code.
+func runInit(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	agentFlag := fs.String("agent", "claude", "agent to wire: claude|codex|cursor|droid|cascade|all")
+	printOnly := fs.Bool("print", false, "print the paste-ready snippet and target path; write nothing")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: slopgate init [--agent claude|codex|cursor|droid|cascade|all] [--print]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	targets, err := selectAgents(*agentFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "slopgate init: "+err.Error())
+		return 2
+	}
+
+	self, err := resolveSelf()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "slopgate init: cannot resolve slopgate's own path: "+err.Error())
+		return 1
+	}
+
+	rc := 0
+	for _, a := range targets {
+		command := hookCommandString(self, a.hookCmd)
+		path := expandHome(a.settingsRel)
+		if *printOnly {
+			fmt.Printf("# %s — merge into %s\n%s\n\n", a.label, path, renderSnippet(a, command))
+			continue
+		}
+		status, err := wireFile(path, a, command)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "✗ %s → %s: %v\n", a.label, path, err)
+			rc = 1
+			continue
+		}
+		fmt.Printf("✓ %s → %s (%s)\n", a.label, path, status)
+	}
+	if !*printOnly && rc == 0 {
+		fmt.Println("\nRun `slopgate preflight` to confirm the gate is ready.")
+	}
+	return rc
+}
+
+// selectAgents resolves the --agent value to the agents to wire. "all" expands
+// to the full table in declaration order.
+func selectAgents(name string) ([]agentSpec, error) {
+	if name == "all" {
+		return initAgents, nil
+	}
+	a, ok := agentByName(name)
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q (want: claude, codex, cursor, droid, cascade, or all)", name)
+	}
+	return []agentSpec{a}, nil
+}
+
+// resolveSelf returns the absolute, symlink-resolved path to the running
+// slopgate binary, so the wired command survives the binary being invoked via
+// a symlink (e.g. an npm shim or ~/.local/bin).
+func resolveSelf() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return filepath.Abs(exe)
+}
+
+// expandHome replaces a leading "~" with the user's home directory.
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/"))
+		}
+	}
+	return p
+}
+
+// hookCommandString builds the settings "command" value: the resolved binary
+// path (quoted if it contains whitespace, so a "~/My Apps/slopgate" still runs)
+// followed by the agent's hook command name.
+func hookCommandString(self, hookCmd string) string {
+	if strings.ContainsAny(self, " \t") {
+		self = strconv.Quote(self)
+	}
+	return self + " " + hookCmd
+}
+
+// wireFile reads the agent's settings file (empty if absent), merges the
+// slopgate hook idempotently, and writes it back atomically with a backup. It
+// returns "added", "updated" (path changed), or "unchanged" (already wired).
+func wireFile(path string, a agentSpec, command string) (string, error) {
+	root, existed, err := loadSettings(path)
+	if err != nil {
+		return "", err
+	}
+	result := mergeInto(root, a, command)
+	if result == "unchanged" {
+		return "unchanged", nil
+	}
+	if err := writeSettings(path, root, existed); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
+// loadSettings reads a JSON settings file into a generic tree. A missing file
+// yields an empty object (not an error) so init can create it. A present but
+// malformed file IS an error — init refuses to overwrite settings it can't
+// safely round-trip.
+func loadSettings(path string) (root map[string]any, existed bool, err error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]any{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return map[string]any{}, true, nil
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, true, fmt.Errorf("existing settings file is not valid JSON (%w); left untouched", err)
+	}
+	if root == nil {
+		root = map[string]any{}
+	}
+	return root, true, nil
+}
+
+// mergeInto adds or updates slopgate's hook in the settings tree and reports
+// what it did: "added", "updated", or "unchanged".
+func mergeInto(root map[string]any, a agentSpec, command string) string {
+	switch a.shape {
+	case shapeCursor:
+		return mergeCursor(root, a, command)
+	default:
+		return mergeClaude(root, a, command)
+	}
+}
+
+// mergeClaude handles the matcher + typed-hooks layout (Claude/Codex/Droid). It
+// scans every existing block under the event for a slopgate-owned hook entry;
+// if found it rewrites that entry's command (in place, by map reference),
+// otherwise it appends a fresh matcher block.
+func mergeClaude(root map[string]any, a agentSpec, command string) string {
+	hooks := ensureMap(root, "hooks")
+	arr := asArray(hooks[a.event])
+	for _, blk := range arr {
+		block, ok := blk.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, h := range asArray(block["hooks"]) {
+			hm, ok := h.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cmd, _ := hm["command"].(string); isSlopgateCmd(cmd, a.hookCmd) {
+				if cmd == command {
+					return "unchanged"
+				}
+				hm["command"] = command
+				return "updated"
+			}
+		}
+	}
+	block := map[string]any{
+		"matcher": a.matcher,
+		"hooks":   []any{map[string]any{"type": "command", "command": command}},
+	}
+	hooks[a.event] = append(arr, block)
+	return "added"
+}
+
+// mergeCursor handles the flat "{command}" layout (Cursor/Cascade), setting the
+// root "version" field where the agent requires one.
+func mergeCursor(root map[string]any, a agentSpec, command string) string {
+	if a.version != 0 {
+		if _, ok := root["version"]; !ok {
+			root["version"] = a.version
+		}
+	}
+	hooks := ensureMap(root, "hooks")
+	arr := asArray(hooks[a.event])
+	for _, e := range arr {
+		em, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cmd, _ := em["command"].(string); isSlopgateCmd(cmd, a.hookCmd) {
+			if cmd == command {
+				return "unchanged"
+			}
+			em["command"] = command
+			return "updated"
+		}
+	}
+	hooks[a.event] = append(arr, map[string]any{"command": command})
+	return "added"
+}
+
+// isSlopgateCmd reports whether an existing settings command string is a prior
+// slopgate wiring for this agent: its last whitespace field is the agent's hook
+// command name AND the command references a slopgate binary. Requiring both
+// avoids both duplicating our own entry and clobbering an unrelated hook that
+// happens to share the event.
+func isSlopgateCmd(cmd, hookCmd string) bool {
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 || fields[len(fields)-1] != hookCmd {
+		return false
+	}
+	return strings.Contains(strings.ToLower(cmd), "slopgate")
+}
+
+// ensureMap returns parent[key] as a map, creating and storing an empty one if
+// absent or the wrong type. The returned map is the one stored in parent, so
+// callers mutate it by reference.
+func ensureMap(parent map[string]any, key string) map[string]any {
+	if m, ok := parent[key].(map[string]any); ok {
+		return m
+	}
+	m := map[string]any{}
+	parent[key] = m
+	return m
+}
+
+// asArray coerces a value to []any, returning an empty slice for nil or a
+// non-array (which the caller then overwrites by reassigning into its parent).
+func asArray(v any) []any {
+	if a, ok := v.([]any); ok {
+		return a
+	}
+	return []any{}
+}
+
+// renderSnippet returns the minimal paste-ready settings document for an agent,
+// built by the same merge path so it always matches what wireFile writes.
+func renderSnippet(a agentSpec, command string) string {
+	root := map[string]any{}
+	mergeInto(root, a, command)
+	out, _ := json.MarshalIndent(root, "", "  ")
+	return string(out)
+}
+
+// writeSettings backs up an existing file to <path>.slopgate.bak, then writes
+// the tree atomically (temp file in the same directory, fsync-free rename).
+func writeSettings(path string, root map[string]any, existed bool) error {
+	if dir := filepath.Dir(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+
+	if existed {
+		if orig, err := os.ReadFile(path); err == nil {
+			if err := os.WriteFile(path+".slopgate.bak", orig, 0o644); err != nil {
+				return fmt.Errorf("could not write backup: %w", err)
+			}
+		}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".slopgate-init-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
