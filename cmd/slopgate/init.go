@@ -45,15 +45,21 @@ type agentSpec struct {
 	event       string // "PreToolUse" | "beforeShellExecution" | "pre_run_command"
 	matcher     string // claude-shape only; the tool matcher (e.g. "Bash")
 	version     int    // cursor-shape: root "version" to set (0 = omit)
+	note        string // printed after wiring; a caveat the settings file alone can't satisfy
 }
+
+// codexNote flags that writing hooks.json only takes effect while Codex's `hooks`
+// feature is on — the one enablement step outside the file slopgate writes.
+const codexNote = "Codex runs hooks only while its `hooks` feature is enabled (on by default). " +
+	"If yours are off, set `[features].hooks = true` in ~/.codex/config.toml."
 
 // initAgents is the wiring table. Order is the order `--agent all` writes in.
 var initAgents = []agentSpec{
-	{"claude", "Claude Code", "claude-pre-tool-use", "~/.claude/settings.json", shapeClaude, "PreToolUse", "Bash", 0},
-	{"codex", "OpenAI Codex", "codex-pre-tool-use", "~/.codex/hooks.json", shapeClaude, "PreToolUse", "Bash|apply_patch|mcp__.*", 0},
-	{"cursor", "Cursor", "cursor-before-shell", "~/.cursor/hooks.json", shapeCursor, "beforeShellExecution", "", 1},
-	{"droid", "Factory Droid", "droid-pre-tool-use", "~/.factory/settings.json", shapeClaude, "PreToolUse", "*", 0},
-	{"cascade", "Windsurf Cascade", "cascade-pre-run-command", "~/.codeium/windsurf/hooks.json", shapeCursor, "pre_run_command", "", 0},
+	{"claude", "Claude Code", "claude-pre-tool-use", "~/.claude/settings.json", shapeClaude, "PreToolUse", "Bash", 0, ""},
+	{"codex", "OpenAI Codex", "codex-pre-tool-use", "~/.codex/hooks.json", shapeClaude, "PreToolUse", "Bash|apply_patch|mcp__.*", 0, codexNote},
+	{"cursor", "Cursor", "cursor-before-shell", "~/.cursor/hooks.json", shapeCursor, "beforeShellExecution", "", 1, ""},
+	{"droid", "Factory Droid", "droid-pre-tool-use", "~/.factory/settings.json", shapeClaude, "PreToolUse", "*", 0, ""},
+	{"cascade", "Windsurf Cascade", "cascade-pre-run-command", "~/.codeium/windsurf/hooks.json", shapeCursor, "pre_run_command", "", 0, ""},
 }
 
 func agentByName(name string) (agentSpec, bool) {
@@ -100,9 +106,18 @@ func runInit(args []string) int {
 	rc := 0
 	for _, a := range targets {
 		command := hookCommandString(self, a.hookCmd)
-		path := expandHome(a.settingsRel)
+		path, err := expandHome(a.settingsRel)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", a.label, err)
+			rc = 1
+			continue
+		}
 		if *printOnly {
-			fmt.Printf("# %s — merge into %s\n%s\n\n", a.label, path, renderSnippet(a, command))
+			fmt.Printf("# %s — merge into %s\n%s\n", a.label, path, renderSnippet(a, command))
+			if a.note != "" {
+				fmt.Printf("# note: %s\n", a.note)
+			}
+			fmt.Println()
 			continue
 		}
 		status, err := wireFile(path, a, command)
@@ -112,6 +127,9 @@ func runInit(args []string) int {
 			continue
 		}
 		fmt.Printf("✓ %s → %s (%s)\n", a.label, path, status)
+		if a.note != "" {
+			fmt.Printf("  note: %s\n", a.note)
+		}
 	}
 	if !*printOnly && rc == 0 {
 		fmt.Println("\nRun `slopgate preflight` to confirm the gate is ready.")
@@ -146,14 +164,20 @@ func resolveSelf() (string, error) {
 	return filepath.Abs(exe)
 }
 
-// expandHome replaces a leading "~" with the user's home directory.
-func expandHome(p string) string {
+// expandHome replaces a leading "~" with the user's home directory. If the home
+// directory can't be resolved (e.g. $HOME unset under cron / `env -i`) it
+// returns an error rather than the literal "~/..." path — otherwise the caller
+// would create a bogus "~" directory under the CWD and report success while the
+// hook was never actually wired.
+func expandHome(p string) (string, error) {
 	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/"))
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve home directory for %q: %w", p, err)
 		}
+		return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/")), nil
 	}
-	return p
+	return p, nil
 }
 
 // managedMarker is a trailing shell comment slopgate appends to every command
@@ -231,8 +255,14 @@ func mergeInto(root map[string]any, a agentSpec, command string) string {
 
 // mergeClaude handles the matcher + typed-hooks layout (Claude/Codex/Droid). It
 // scans every existing block under the event for a slopgate-owned hook entry;
-// if found it rewrites that entry's command (in place, by map reference),
-// otherwise it appends a fresh matcher block.
+// if found it reconciles both that entry's command AND its enclosing block's
+// matcher to the current spec (in place, by map reference), otherwise it appends
+// a fresh matcher block.
+//
+// The matcher is reconciled, not left as-found: an entry wired by an older
+// slopgate (or hand-narrowed) could carry a matcher that no longer covers the
+// tools an install can arrive through — e.g. a stale "Bash" on Codex misses
+// apply_patch / mcp__* — silently shrinking the gate. slopgate owns its matcher.
 func mergeClaude(root map[string]any, a agentSpec, command string) string {
 	hooks := ensureMap(root, "hooks")
 	arr := asArray(hooks[a.event])
@@ -247,11 +277,19 @@ func mergeClaude(root map[string]any, a agentSpec, command string) string {
 				continue
 			}
 			if cmd, _ := hm["command"].(string); isSlopgateCmd(cmd, a.hookCmd) {
-				if cmd == command {
-					return "unchanged"
+				changed := false
+				if cmd != command {
+					hm["command"] = command
+					changed = true
 				}
-				hm["command"] = command
-				return "updated"
+				if block["matcher"] != a.matcher {
+					block["matcher"] = a.matcher
+					changed = true
+				}
+				if changed {
+					return "updated"
+				}
+				return "unchanged"
 			}
 		}
 	}
