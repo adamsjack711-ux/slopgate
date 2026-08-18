@@ -35,7 +35,7 @@ type Spec struct {
 // ParseInstalls extracts the npm package specs a shell command would fetch.
 func ParseInstalls(command string) []Spec {
 	var out []Spec
-	for _, seg := range splitSegments(command) {
+	for _, seg := range splitSegments(stripHeredocs(command)) {
 		out = append(out, parseSegment(seg)...)
 	}
 	return dedupe(out)
@@ -50,31 +50,142 @@ func BareName(tok string) (Spec, bool) {
 	return makeSpec(tok, false), true
 }
 
-// splitSegments breaks a command line into independently-executed pieces on
-// newlines and the shell operators && || ; and |.
-func splitSegments(command string) []string {
-	replaced := replaceAll(command, []string{"\n", "&&", "||", ";", "|"}, "\x00")
-	var segs []string
-	for _, s := range strings.Split(replaced, "\x00") {
-		if s = strings.TrimSpace(s); s != "" {
-			segs = append(segs, s)
+// stripHeredocs removes here-document bodies from a command line. A heredoc
+// body is data the command receives on stdin, not a command the shell runs, so
+// parsing it produces packages that were never going to be fetched: writing a
+// README or a test fixture that merely quotes an install command is enough to
+// trip the gate on whatever the quoted text happens to contain.
+//
+// The scan is deliberately literal — it looks for the redirection, takes the
+// delimiter word that follows, and drops lines until that word appears alone.
+// An unterminated body is dropped to the end of the input, which is what the
+// shell does with one too.
+func stripHeredocs(command string) string {
+	lines := strings.Split(command, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		out = append(out, lines[i])
+		delim, ok := heredocDelimiter(lines[i])
+		if !ok {
+			continue
+		}
+		for i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != delim {
+			i++
+		}
+		i++ // consume the closing delimiter line as well
+	}
+	return strings.Join(out, "\n")
+}
+
+// heredocDelimiter returns the delimiter word of the last here-document opened
+// on a line. Quotes around the word (<<'EOF') and the leading-tab form (<<-EOF)
+// are accepted; << followed by anything that is not a word — the << operator
+// used arithmetically, or a <<< here-string — is not a heredoc.
+func heredocDelimiter(line string) (string, bool) {
+	delim, found := "", false
+	for i := 0; i+1 < len(line); i++ {
+		if line[i] != '<' || line[i+1] != '<' {
+			continue
+		}
+		// Skip the interior of a longer run of <, so the last two characters
+		// of a <<< here-string are not mistaken for a heredoc open.
+		if i > 0 && line[i-1] == '<' {
+			continue
+		}
+		rest := line[i+2:]
+		if strings.HasPrefix(rest, "<") { // <<< here-string: a single line
+			continue
+		}
+		rest = strings.TrimPrefix(rest, "-")
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			continue
+		}
+		word := rest
+		if q := rest[0]; q == '\'' || q == '"' {
+			end := strings.IndexByte(rest[1:], q)
+			if end < 0 {
+				continue
+			}
+			word = rest[1 : 1+end]
+		} else {
+			fields := strings.FieldsFunc(rest, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '|' || r == ';' || r == '&' || r == '>' || r == '<'
+			})
+			if len(fields) == 0 { // << with no word after it: not a heredoc
+				continue
+			}
+			word = fields[0]
+		}
+		if word != "" {
+			delim, found = word, true
 		}
 	}
+	return delim, found
+}
+
+// splitSegments breaks a command line into independently-executed pieces on
+// newlines and the shell operators && || ; | and a lone & (backgrounding).
+//
+// The & cases need care, because & also appears inside redirections: `&>file`
+// redirects both streams and `2>&1` duplicates a descriptor. Splitting those
+// would tear a redirection in half and leave its tail looking like an argument.
+func splitSegments(command string) []string {
+	var segs []string
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	rs := []rune(command)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\n' || r == ';':
+			flush()
+		case r == '|':
+			if i+1 < len(rs) && rs[i+1] == '|' {
+				i++
+			}
+			flush()
+		case r == '&':
+			switch {
+			case i+1 < len(rs) && rs[i+1] == '&': // && — a separator
+				i++
+				flush()
+			case i+1 < len(rs) && rs[i+1] == '>': // &>file — a redirection
+				cur.WriteRune(r)
+			case lastNonSpace(cur.String()) == '>': // 2>&1 — an fd duplication
+				cur.WriteRune(r)
+			default: // a lone & backgrounds the command before it
+				flush()
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
 	return segs
 }
 
-func replaceAll(s string, olds []string, replacement string) string {
-	for _, o := range olds {
-		s = strings.ReplaceAll(s, o, replacement)
+// lastNonSpace returns the final non-whitespace rune of s, or 0 if there is
+// none.
+func lastNonSpace(s string) rune {
+	for i := len(s) - 1; i >= 0; i-- {
+		if r := rune(s[i]); r != ' ' && r != '\t' {
+			return r
+		}
 	}
-	return s
+	return 0
 }
 
 func parseSegment(seg string) []Spec {
 	// Strip leading env-var assignments and command wrappers so the real
 	// command surfaces: `NODE_ENV=prod npm i x` and `sudo npm i x` are still
 	// npm installs, not unrecognized shapes to wave through.
-	toks := stripCommandPrefix(tokenize(seg))
+	toks := stripCommandPrefix(stripRedirections(tokenize(seg)))
 	if len(toks) == 0 {
 		return nil
 	}
@@ -152,6 +263,32 @@ var installSubcommands = map[string]bool{
 	"in": true, "ins": true, "inst": true, "instal": true, "isntall": true,
 }
 
+// valueFlags take their value as a SEPARATE token, so the token after them is
+// a config value and not a package. Without this, `npm i --prefix ~/.local` and
+// `npm i --tag latest` read their values as packages ("~/.local" is rejected as
+// a path, but "latest" is not), and `npm i -w api express` reports the
+// workspace name as a dependency.
+//
+// The list is deliberate rather than a blanket "skip whatever follows a flag":
+// skipping the token after every flag would hide the package in `npm i -g
+// express`. A value-taking flag that is missing here keeps the old behavior, so
+// add new ones as npm grows them.
+var valueFlags = map[string]bool{
+	"--prefix": true, "-C": true,
+	"--registry": true, "--cache": true,
+	"--userconfig": true, "--globalconfig": true,
+	"--loglevel": true, "--tag": true,
+	"--omit": true, "--include": true,
+	"--workspace": true, "-w": true,
+	"--before": true, "--script-shell": true, "--shell": true,
+	"--install-strategy": true, "--save-prefix": true,
+	"--node-options": true, "--auth-type": true,
+	"--access": true, "--otp": true, "--depth": true,
+	"--user-agent": true, "--fetch-timeout": true,
+	"--fetch-retries": true, "--maxsockets": true,
+	"--call": true, "-c": true,
+}
+
 func parseNpm(args []string) []Spec {
 	if len(args) == 0 {
 		return nil
@@ -169,8 +306,13 @@ func parseNpm(args []string) []Spec {
 	}
 	sawPkgToken := false
 	var specs []Spec
-	for _, tok := range args[1:] {
+	rest := args[1:]
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
 		if isFlag(tok) {
+			if valueFlags[tok] {
+				i++ // the next token is this flag's value, not a package
+			}
 			continue
 		}
 		sawPkgToken = true // a non-flag argument — a package was named
@@ -210,6 +352,9 @@ func parseRunner(args []string) []Spec {
 			return []Spec{makeSpec(v, true)}
 		}
 		if isFlag(tok) {
+			if valueFlags[tok] {
+				i++ // skip this flag's value; the package comes after it
+			}
 			continue
 		}
 		if !isRegistrySpec(tok) {
@@ -281,8 +426,19 @@ func flagValue(tok, name string) (string, bool) {
 	return "", false
 }
 
+// redirectMarker stands in for a shell redirection operator (> >> < << 2> &>
+// >&) in the token stream. A NUL byte cannot appear in a real command-line
+// argument, so the marker can never collide with one.
+const redirectMarker = "\x00redirect"
+
 // tokenize splits a segment on whitespace, honoring single/double quotes so a
 // quoted spec stays intact. Quotes are stripped from the result.
+//
+// Redirection operators become redirectMarker tokens rather than ordinary
+// words, whether or not whitespace separates them from their target. Without
+// this, `npm i express > out.txt` reads as three packages — express, ">", and
+// "out.txt" — and the last of those is a plausible enough name to look like a
+// hallucinated dependency rather than a parser artifact.
 func tokenize(seg string) []string {
 	var toks []string
 	var cur strings.Builder
@@ -295,7 +451,9 @@ func tokenize(seg string) []string {
 			inTok = false
 		}
 	}
-	for _, r := range seg {
+	rs := []rune(seg)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
 		switch {
 		case quote != 0:
 			if r == quote {
@@ -309,6 +467,30 @@ func tokenize(seg string) []string {
 			inTok = true
 		case r == ' ' || r == '\t':
 			flush()
+		case r == '>' || r == '<':
+			// A bare descriptor number belongs to the operator, not to the word
+			// before it: `2>` redirects fd 2, it does not name a package "2".
+			if inTok && isAllDigits(cur.String()) {
+				cur.Reset()
+				inTok = false
+			}
+			flush()
+			// Consume the rest of the operator: >> << >& <&.
+			if i+1 < len(rs) && (rs[i+1] == r || rs[i+1] == '&') {
+				i++
+			}
+			toks = append(toks, redirectMarker)
+		case r == '&':
+			// Only `&>` (and `&>>`) is a redirection here; a lone & has already
+			// been consumed as a separator by splitSegments.
+			flush()
+			if i+1 < len(rs) && rs[i+1] == '>' {
+				i++
+				if i+1 < len(rs) && rs[i+1] == '>' {
+					i++
+				}
+				toks = append(toks, redirectMarker)
+			}
 		default:
 			cur.WriteRune(r)
 			inTok = true
@@ -316,6 +498,33 @@ func tokenize(seg string) []string {
 	}
 	flush()
 	return toks
+}
+
+// stripRedirections drops every redirection operator and the target that
+// follows it, leaving only the words that are really arguments to the command.
+func stripRedirections(toks []string) []string {
+	var out []string
+	for i := 0; i < len(toks); i++ {
+		if toks[i] == redirectMarker {
+			i++ // also skip the redirect target, when one is present
+			continue
+		}
+		out = append(out, toks[i])
+	}
+	return out
+}
+
+// isAllDigits reports whether s is one or more ASCII digits and nothing else.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func dedupe(specs []Spec) []Spec {
