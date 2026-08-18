@@ -159,3 +159,148 @@ func refs(specs []Spec) []string {
 	}
 	return out
 }
+
+// A shell redirection is not an argument. Before these were understood, the
+// redirect and its target were read as package names, so an ordinary
+// `npm install ./pkg.tgz 2>&1` was blocked as the nonexistent package "2>&1".
+func TestRedirectionsAreNotPackages(t *testing.T) {
+	cases := []struct {
+		command string
+		want    []string
+	}{
+		// The two forms that blocked a real install.
+		{"npm install -g ./unstupid-0.1.0.tgz 2>&1", nil},
+		{"npm install -g ./unstupid-0.1.0.tgz 2>/dev/null", nil},
+		// A redirect after a named package leaves only the package. The spaced
+		// form is the dangerous one: "out.txt" looks like a real name.
+		{"npm i express > out.txt", []string{"npm:express"}},
+		{"npm i express >out.txt", []string{"npm:express"}},
+		{"npm i express >> log.txt", []string{"npm:express"}},
+		{"npm i express 2> err.log", []string{"npm:express"}},
+		{"npm i express &> all.log", []string{"npm:express"}},
+		{"npm i express 1>&2", []string{"npm:express"}},
+		{"npm i express < input.txt", []string{"npm:express"}},
+		// A trailing & backgrounds the command; it is not a package.
+		{"npm i express &", []string{"npm:express"}},
+		// A redirect must not turn a bare (manifest) install into a named one.
+		{"npm install > out.txt", []string{"npm install"}},
+		{"npm ci 2>&1", []string{"npm ci"}},
+		// Redirects survive chaining, on both sides of the operator.
+		{"npm i express 2>&1 && npm i lodash > /dev/null", []string{"npm:express", "npm:lodash"}},
+		// Backgrounding separates commands the same way ; does.
+		{"npm i express & npm i lodash", []string{"npm:express", "npm:lodash"}},
+		// A quoted spec containing > is still one token, not a redirect.
+		{`npm i "lodash@>=4"`, []string{"npm:lodash@>=4"}},
+		// Runners get the same treatment.
+		{"npx cowsay hi 2>/dev/null", []string{"npm:cowsay"}},
+	}
+	for _, tc := range cases {
+		got := refs(ParseInstalls(tc.command))
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ParseInstalls(%q) = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}
+
+// Flags whose value is a separate token must not have that value read as a
+// package — in either direction: a config value is not a dependency, and a
+// real package named after such a flag must still be caught.
+func TestSeparateFlagValuesAreNotPackages(t *testing.T) {
+	cases := []struct {
+		command string
+		want    []string
+	}{
+		{"npm i --tag latest express", []string{"npm:express"}},
+		{"npm i -w api express", []string{"npm:express"}},
+		{"npm i --workspace api express", []string{"npm:express"}},
+		{"npm i --registry https://r.example.com express", []string{"npm:express"}},
+		{"npm i --omit dev express", []string{"npm:express"}},
+		{"npm install --prefix ~/.local ./x.tgz", nil},
+		// A flag value must not suppress the manifest marker either: this is a
+		// bare install with a config flag, so package.json still governs it.
+		{"npm i --prefix /tmp/foo", []string{"npm i"}}, // raw records the subcommand as typed
+		{"npm i --tag latest", []string{"npm i"}},
+		// --flag=value keeps working; only the separate-token form is new.
+		{"npm i --tag=latest express", []string{"npm:express"}},
+		// A value-taking flag never hides the package in a runner.
+		{"npx --registry https://r.example.com cowsay", []string{"npm:cowsay"}},
+		// Boolean flags must NOT swallow the token after them.
+		{"npm i -g express", []string{"npm:express"}},
+		{"npm i --save-dev typescript", []string{"npm:typescript"}},
+	}
+	for _, tc := range cases {
+		got := refs(ParseInstalls(tc.command))
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ParseInstalls(%q) = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}
+
+// Here-document bodies are data the command reads on stdin, not commands the
+// shell runs. Parsing them blocked writing this very file: a Go test whose
+// fixtures quote install commands was read as if those installs were real.
+func TestHeredocBodiesAreNotCommands(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		want    []string
+	}{
+		{
+			"quoted delimiter",
+			"cat > doc.md <<'EOF'\nnpm install some-hallucinated-pkg\nEOF",
+			nil,
+		},
+		{
+			"bare delimiter",
+			"cat > doc.md <<EOF\nnpm i another-fake-pkg\nEOF",
+			nil,
+		},
+		{
+			"leading-tab form",
+			"cat > doc.md <<-EOF\n\tnpm i indented-fake\n\tEOF",
+			nil,
+		},
+		{
+			"a real install after the body still counts",
+			"cat > doc.md <<'EOF'\nnpm i fake-in-docs\nEOF\nnpm i express",
+			[]string{"npm:express"},
+		},
+		{
+			"a real install before the body still counts",
+			"npm i express\ncat > doc.md <<'EOF'\nnpm i fake-in-docs\nEOF",
+			[]string{"npm:express"},
+		},
+		{
+			"unterminated body runs to the end, as the shell does",
+			"cat <<EOF\nnpm i fake-in-docs",
+			nil,
+		},
+		{
+			"a here-string is one line, not a body",
+			"cat <<< hello\nnpm i express",
+			[]string{"npm:express"},
+		},
+	}
+	for _, tc := range cases {
+		got := refs(ParseInstalls(tc.command))
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: ParseInstalls(%q) = %v, want %v", tc.name, tc.command, got, tc.want)
+		}
+	}
+}
+
+// heredocDelimiter must not panic or claim a delimiter on malformed input.
+func TestHeredocDelimiterEdgeCases(t *testing.T) {
+	for _, line := range []string{"cat <<", "cat << |", "cat <<<", "x=$((1 << 2))", "cat <<'unterminated"} {
+		if d, ok := heredocDelimiter(line); ok && d == "" {
+			t.Errorf("heredocDelimiter(%q) reported an empty delimiter", line)
+		}
+	}
+	if d, ok := heredocDelimiter("cat <<'EOF'"); !ok || d != "EOF" {
+		t.Errorf(`heredocDelimiter("cat <<'EOF'") = (%q,%v), want ("EOF",true)`, d, ok)
+	}
+	// The last heredoc opened on a line is the one whose body follows first.
+	if d, ok := heredocDelimiter("cmd <<A <<B"); !ok || d != "B" {
+		t.Errorf(`heredocDelimiter("cmd <<A <<B") = (%q,%v), want ("B",true)`, d, ok)
+	}
+}
